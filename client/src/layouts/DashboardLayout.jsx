@@ -188,9 +188,9 @@ const DashboardLayout = () => {
                 <h2 className="font-semibold text-gray-700 dark:text-gray-200 truncate">
                   {meta.title}
                 </h2>
-                <p className="hidden md:block text-xs text-gray-400 dark:text-gray-500 leading-tight mt-0.5">
+                <div className="hidden md:block text-xs text-gray-400 dark:text-gray-500 leading-tight mt-0.5">
                   {(pathname === "/dashboard/users" && userCount === null) || (pathname === "/dashboard/forms" && formStats === null) || (pathname === "/dashboard/events" && eventCount === null) ? <DashNavSkeleton /> : meta.sub}
-                </p>
+                </div>
               </div>
               <div className="flex items-center gap-4">
                 {canViewAdminPages(user?.role) && (
