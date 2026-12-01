@@ -47,16 +47,18 @@ server/
 ├── config/
 │   ├── db.js                 # MongoDB connection (Mongoose)
 │   └── cloudinary.js         # Cloudinary SDK configuration
-├── controllers/              # Business logic per domain
-│   ├── userController.js     # Auth, registration, profiles, member management, exports
-│   ├── activityController.js # Activities CRUD + featured activities
-│   ├── formController.js     # Dynamic form builder CRUD
-│   ├── submissionController.js # Form submissions, QR scan, Excel export
-│   ├── committeeRequestController.js # Committee join workflow
-│   ├── crewController.js     # Crew directory CRUD
-│   ├── seasonController.js   # Seasons (Counselor + Excom + Board) and which one is published
-│   ├── emailController.js    # Bulk email campaigns + logs
-│   └── statsController.js    # Dashboard analytics aggregation
+├── modules/                  # One folder per domain: controller + routes
+│   ├── user/                 # user.controller.js, user.routes.js — Auth, registration, profiles, member management, exports
+│   ├── activity/             # Activities CRUD + featured activities
+│   ├── form/                 # Dynamic form builder CRUD
+│   ├── submission/           # Form submissions, QR scan, Excel export
+│   ├── committee-request/    # Committee join workflow
+│   ├── crew/                 # Crew directory CRUD
+│   ├── season/               # Seasons (Counselor + Excom + Board) and which one is published
+│   ├── email/                # Bulk email campaigns + logs
+│   ├── settings/             # Site settings (registration / committee applications)
+│   ├── backup/               # Database backup / restore (mounted at /api/admin)
+│   └── stats/                # Dashboard analytics aggregation
 ├── models/                   # Mongoose schemas
 │   ├── UserModel.js          # Users (roles, OTP, reset tokens)
 │   ├── ActivityModel.js      # Events/activities
@@ -67,7 +69,6 @@ server/
 │   ├── crewModel.js          # Team members shown on site (season + section + links)
 │   ├── seasonModel.js        # Seasons, and which one is published on the home page
 │   └── EmailLog.js           # Bulk email delivery log
-├── routes/                   # Express routers per domain
 ├── middleware/
 │   ├── authMiddleware.js     # protect (JWT cookie) + authorize (RBAC)
 │   ├── uploadMiddleware.js   # Multer memory-storage config
