@@ -2,6 +2,7 @@ const dashboardRouter = require("../controllers/statsController");
 const { authorize, protect } = require("../middleware/authMiddleware");
 const { globalErrorHandler } = require("../middleware/errorsMiddleware");
 const activityRouter = require("../routes/activityRoutes");
+const postRouter = require("../routes/postRoutes");
 const adminRouter = require("../routes/adminRoutes");
 const crewRouter = require("../routes/crewRoutes");
 const seasonRouter = require("../routes/seasonRoutes");
@@ -25,6 +26,8 @@ const routersHandler = (app) => {
   app.use('/api/seasons', seasonRouter);
 
   app.use('/api/activities', activityRouter);
+
+  app.use('/api/posts', postRouter);
 
   app.use('/api/form', formRouter);
 
