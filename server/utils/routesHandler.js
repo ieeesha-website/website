@@ -1,22 +1,37 @@
-const dashboardRouter = require("../controllers/statsController");
+const dashboardRouter = require("../modules/stats/stats.routes");
 const { authorize, protect } = require("../middleware/authMiddleware");
 const { globalErrorHandler } = require("../middleware/errorsMiddleware");
-const activityRouter = require("../routes/activityRoutes");
-const adminRouter = require("../routes/adminRoutes");
-const crewRouter = require("../routes/crewRoutes");
-const seasonRouter = require("../routes/seasonRoutes");
-const userRouter = require("../routes/userRoutes") ;
-const formRouter = require("../routes/formRoutes");
-const submissionRouter = require("../routes/submissionRoutes");
-const committeeRequestRouter = require("../routes/committeeRequestRoutes");
-const settingsRouter = require("../routes/settingsRoutes");
+const activityRouter = require("../modules/activity/activity.routes");
+const featuredActivityRouter = require("../modules/featured-activity/featured-activity.routes");
+const adminRouter = require("../modules/backup/backup.routes");
+const crewRouter = require("../modules/crew/crew.routes");
+const seasonRouter = require("../modules/season/season.routes");
+const userRouter = require("../modules/user/user.routes");
+const authRouter = require("../modules/auth/auth.routes");
+const memberRouter = require("../modules/member/member.routes");
+const memberExportRouter = require("../modules/member-export/member-export.routes");
+const formRouter = require("../modules/form/form.routes");
+const submissionRouter = require("../modules/submission/submission.routes");
+const ticketRouter = require("../modules/ticket/ticket.routes");
+const submissionExportRouter = require("../modules/submission-export/submission-export.routes");
+const committeeRequestRouter = require("../modules/committee-request/committee-request.routes");
+const settingsRouter = require("../modules/settings/settings.routes");
 
 const routersHandler = (app) => {
   
   app.get("/", (req, res) => res.json({ message: "Welcome to the API" }));
 
-  // app.use('/api/users', require('./routes/userRoutes'));
+  // Auth
+  app.use('/api/auth', authRouter);
+
+  // User profile
   app.use('/api/users', userRouter);
+
+  // Member management
+  app.use('/api/members', memberRouter);
+
+  // Member export
+  app.use('/api/members', memberExportRouter);
 
   app.use('/api/states', dashboardRouter);
 
@@ -24,17 +39,28 @@ const routersHandler = (app) => {
 
   app.use('/api/seasons', seasonRouter);
 
+  // Activities
   app.use('/api/activities', activityRouter);
+
+  // Featured activities
+  app.use('/api/activities', featuredActivityRouter);
 
   app.use('/api/form', formRouter);
 
+  // Submissions
   app.use('/api/submissions', submissionRouter);
+
+  // Tickets / Attendance
+  app.use('/api/submissions', ticketRouter);
+
+  // Submission export
+  app.use('/api/submissions', submissionExportRouter);
 
   app.use('/api/committee-requests', committeeRequestRouter);
 
   app.use('/api/settings', settingsRouter);
 
-  app.use('/api/emails', require('../routes/emailRouts'));
+  app.use('/api/emails', require('../modules/email/email.routes'));
 
   app.use('/api/admin', adminRouter);
 
