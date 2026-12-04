@@ -32,8 +32,12 @@ const INITIAL_FORM_DATA = {
   submissionEmailBody: "",
 };
 
+/* -------------------------------------------------------------------------- */
+/*                              Helper Functions                              */
+/* -------------------------------------------------------------------------- */
+
 const createSectionId = (title, existingIds = []) => {
-  const base = (slugifyFieldLabel(title) || "section").slice(0, 48);
+  const base = (slugifyFieldLabel(title) || "page").slice(0, 48);
   const used = new Set(existingIds);
 
   let candidate = base;
@@ -46,22 +50,216 @@ const createSectionId = (title, existingIds = []) => {
   return candidate;
 };
 
+const normalizeOption = (option) =>
+  String(option || "").trim().toLowerCase();
+
+const isOtherOption = (option) =>
+  normalizeOption(option) === "other";
+
+const isConditionalDropdown = (field) =>
+  field?.type === "Dropdown";
+
 const createInitialSections = () => [
   {
-    id: "contact",
-    title: "Contact",
+    id: "basic-information",
+    title: "Basic Information",
     description: "",
     nextSection: "",
     fields: buildDefaultFields(),
   },
 ];
 
+/* -------------------------------------------------------------------------- */
+/*                    Automatic Conditional Questions                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Each Dropdown option gets its own generated section.
+ *
+ * Example:
+ *
+ * Status:
+ *   Student  -> Student Specific Questions
+ *   Graduate -> Graduate Specific Questions
+ *   Employee -> Employee Specific Questions
+ *   Other    -> Submit form
+ *
+ * Generated sections are normal backend sections.
+ * The generatedByFieldId and generatedForOption properties
+ * are internal metadata and are not included in the payload.
+ */
+function syncConditionalSections(sections, sourceFieldId) {
+  if (!sourceFieldId) {
+    return sections;
+  }
+
+  const existingGeneratedPages = sections.filter(
+    (section) => section.generatedByFieldId === sourceFieldId
+  );
+
+  // Remove old generated sections before rebuilding them.
+  const baseSections = sections.filter(
+    (section) => section.generatedByFieldId !== sourceFieldId
+  );
+
+  const sourceSectionIndex = baseSections.findIndex((section) =>
+    section.fields?.some((field) => field.id === sourceFieldId)
+  );
+
+  // The source field was removed.
+  if (sourceSectionIndex === -1) {
+    return baseSections;
+  }
+
+  const sourceSection = baseSections[sourceSectionIndex];
+
+  const sourceFieldIndex = sourceSection.fields.findIndex(
+    (field) => field.id === sourceFieldId
+  );
+
+  const sourceField = sourceSection.fields[sourceFieldIndex];
+  const savedGeneratedPages = [
+    ...existingGeneratedPages,
+    ...(sourceField.conditionalSections || []),
+  ];
+
+  const existingPagesByOption = new Map(
+    savedGeneratedPages.map((section) => [
+      normalizeOption(section.generatedForOption),
+      section,
+    ])
+  );
+
+  // Turning the toggle off hides the generated pages without losing
+  // the questions already entered for each option.
+  if (
+    !isConditionalDropdown(sourceField) ||
+    sourceField.conditionalLogicEnabled === false
+  ) {
+    const removedIds = new Set(
+      existingGeneratedPages.map((section) => section.id)
+    );
+
+    return baseSections.map((section) => ({
+      ...section,
+      nextSection: removedIds.has(section.nextSection)
+        ? ""
+        : section.nextSection,
+      fields: (section.fields || []).map((field) =>
+        field.id === sourceFieldId
+          ? {
+              ...field,
+              routes: [],
+              conditionalSections: isConditionalDropdown(field)
+                ? savedGeneratedPages
+                : undefined,
+            }
+          : {
+              ...field,
+              routes: (field.routes || []).filter(
+                (route) => !removedIds.has(route.goToSection)
+              ),
+            }
+      ),
+    }));
+  }
+
+  const options = (sourceField.options || [])
+    .map((option) => String(option).trim())
+    .filter(Boolean);
+
+  const conditionalOptions = options.filter(
+    (option) => !isOtherOption(option)
+  );
+
+  const usedIds = new Set(
+    baseSections.map((section) => section.id)
+  );
+
+  const generatedPages = conditionalOptions.map((option) => {
+    const optionKey = normalizeOption(option);
+
+    const existingPage = existingPagesByOption.get(optionKey);
+
+    const title = `${option} Specific Questions`;
+
+    const id =
+      existingPage?.id ||
+      createSectionId(title, usedIds);
+
+    usedIds.add(id);
+
+    return {
+      id,
+      title,
+      description: existingPage?.description || "",
+      nextSection: SUBMIT,
+      fields: existingPage?.fields || [],
+
+      // Internal metadata.
+      generatedByFieldId: sourceFieldId,
+      generatedForOption: option,
+    };
+  });
+
+  // Automatically connect each option to its own section.
+  // Other submits the form directly.
+  const routes = [
+    ...generatedPages.map((page) => ({
+      option: page.generatedForOption,
+      goToSection: page.id,
+    })),
+
+    ...options
+      .filter(isOtherOption)
+      .map((option) => ({
+        option,
+        goToSection: SUBMIT,
+      })),
+  ];
+
+  const updatedSourceSection = {
+    ...sourceSection,
+
+    fields: sourceSection.fields.map((field, index) =>
+      index === sourceFieldIndex
+        ? {
+            ...field,
+            routes,
+            conditionalSections: undefined,
+          }
+        : field
+    ),
+  };
+
+  const updatedSections = [...baseSections];
+
+  updatedSections[sourceSectionIndex] = updatedSourceSection;
+
+  // Keep the generated sections immediately after their Dropdown section.
+  updatedSections.splice(
+    sourceSectionIndex + 1,
+    0,
+    ...generatedPages
+  );
+
+  return updatedSections;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  Main Hook                                 */
+/* -------------------------------------------------------------------------- */
+
 export function useCreateForm() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [formData, setFormData] = useState({ ...INITIAL_FORM_DATA });
+  const [formData, setFormData] = useState({
+    ...INITIAL_FORM_DATA,
+  });
+
   const [sections, setSections] = useState(createInitialSections);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -72,7 +270,9 @@ export function useCreateForm() {
     [sections]
   );
 
-  const fieldCount = fieldsList.length;
+  const fieldCount = sections
+    .filter((section) => !section.generatedByFieldId)
+    .reduce((total, section) => total + (section.fields || []).length, 0);
 
   const updateField = useCallback((key, value) => {
     setFormData((prev) => ({
@@ -81,29 +281,25 @@ export function useCreateForm() {
     }));
   }, []);
 
-  // -------------------------
-  // Section operations
-  // -------------------------
+  /* ---------------------------------------------------------------------- */
+  /*                              Section Operations                        */
+  /* ---------------------------------------------------------------------- */
 
   const addSection = useCallback(() => {
     setSections((prev) => {
-      const title = `Section ${prev.length + 1}`;
+      const title = `Page ${prev.length + 1}`;
 
       return [
         ...prev,
         {
-          id: createSectionId(title, prev.map((section) => section.id)),
+          id: createSectionId(
+            title,
+            prev.map((page) => page.id)
+          ),
           title,
           description: "",
           nextSection: "",
-          fields: [
-            {
-              id: crypto.randomUUID(),
-              label: "",
-              type: "TextInput",
-              required: false,
-            },
-          ],
+          fields: [],
         },
       ];
     });
@@ -113,7 +309,11 @@ export function useCreateForm() {
     setSections((prev) =>
       prev.map((section, index) =>
         index === sectionIndex
-          ? { ...section, ...patch, id: section.id }
+          ? {
+              ...section,
+              ...patch,
+              id: section.id,
+            }
           : section
       )
     );
@@ -125,7 +325,14 @@ export function useCreateForm() {
         return prev;
       }
 
-      const removedId = prev[sectionIndex]?.id;
+      const removedSection = prev[sectionIndex];
+
+      // Generated sections are managed by their Dropdown.
+      if (removedSection?.generatedByFieldId) {
+        return prev;
+      }
+
+      const removedId = removedSection?.id;
 
       const updated = prev.filter(
         (_, index) => index !== sectionIndex
@@ -133,11 +340,13 @@ export function useCreateForm() {
 
       return updated.map((section) => ({
         ...section,
+
         nextSection:
           section.nextSection === removedId
             ? ""
             : section.nextSection,
-        fields: section.fields.map((field) => ({
+
+        fields: (section.fields || []).map((field) => ({
           ...field,
           routes: (field.routes || []).filter(
             (route) => route.goToSection !== removedId
@@ -168,13 +377,13 @@ export function useCreateForm() {
     });
   }, []);
 
-  // -------------------------
-  // Field operations
-  // -------------------------
+  /* ---------------------------------------------------------------------- */
+  /*                              Field Operations                          */
+  /* ---------------------------------------------------------------------- */
 
   const addField = useCallback((sectionIndex, field = {}) => {
-    setSections((prev) =>
-      prev.map((section, index) => {
+    setSections((prev) => {
+      const updated = prev.map((section, index) => {
         if (index !== sectionIndex) {
           return section;
         }
@@ -187,12 +396,20 @@ export function useCreateForm() {
           ...field,
         };
 
+        if (newField.type === "Dropdown") {
+          newField.conditionalLogicEnabled =
+            field.conditionalLogicEnabled !== false;
+        }
+
         if (isOptionsType(newField.type)) {
-          newField.options = withOtherOption(
-            newField.options?.length
-              ? newField.options
-              : ["Option 1"]
-          );
+          const initialOptions = newField.options?.length
+            ? newField.options
+            : ["Option 1"];
+
+          newField.options =
+            newField.type === "Dropdown"
+              ? initialOptions
+              : withOtherOption(initialOptions);
 
           newField.routes = newField.routes || [];
         }
@@ -201,14 +418,25 @@ export function useCreateForm() {
           ...section,
           fields: [...section.fields, newField],
         };
-      })
-    );
+      });
+
+      const addedField = updated[sectionIndex]?.fields?.at(-1);
+
+      if (isConditionalDropdown(addedField)) {
+        return syncConditionalSections(
+          updated,
+          addedField.id
+        );
+      }
+
+      return updated;
+    });
   }, []);
 
   const updateFieldAt = useCallback(
     (sectionIndex, fieldIndex, patch) => {
-      setSections((prev) =>
-        prev.map((section, sIndex) => {
+      setSections((prev) => {
+        const updatedSections = prev.map((section, sIndex) => {
           if (sIndex !== sectionIndex) {
             return section;
           }
@@ -234,6 +462,10 @@ export function useCreateForm() {
                 ...patch,
               };
 
+          if (next.type === "Dropdown" && current.type !== "Dropdown") {
+            next.conditionalLogicEnabled = true;
+          }
+
           if (!isOptionsType(next.type)) {
             updatedFields[fieldIndex] = {
               ...next,
@@ -243,13 +475,20 @@ export function useCreateForm() {
           } else if (entersOptionsType(current.type, next.type)) {
             updatedFields[fieldIndex] = {
               ...next,
-              options: withOtherOption(next.options),
+              options:
+                next.type === "Dropdown"
+                  ? (next.options?.length ? next.options : ["Option 1"])
+                  : withOtherOption(next.options),
               routes: [],
             };
           } else {
+            const currentOptions = next.options || ["Option 1"];
             updatedFields[fieldIndex] = {
               ...next,
-              options: next.options || ["Option 1"],
+              options:
+                next.type === "Dropdown"
+                  ? currentOptions
+                  : withOtherOption(currentOptions),
               routes: next.routes || [],
             };
           }
@@ -258,68 +497,97 @@ export function useCreateForm() {
             ...section,
             fields: updatedFields,
           };
+        });
+
+        const updatedField =
+          updatedSections[sectionIndex]?.fields?.[fieldIndex];
+
+        if (updatedField?.id) {
+          return syncConditionalSections(
+            updatedSections,
+            updatedField.id
+          );
+        }
+
+        return updatedSections;
+      });
+    },
+    []
+  );
+
+  const removeFieldAt = useCallback(
+    (sectionIndex, fieldIndex) => {
+      setSections((prev) => {
+        const section = prev[sectionIndex];
+
+        if (!section) {
+          return prev;
+        }
+
+        const field = section.fields[fieldIndex];
+
+        if (!field || isIdentityField(field)) {
+          return prev;
+        }
+
+        const updated = prev.map((item, index) =>
+          index === sectionIndex
+            ? {
+                ...item,
+                fields: item.fields.filter(
+                  (_, position) => position !== fieldIndex
+                ),
+              }
+            : item
+        );
+
+        // Synchronize generated sections when their source field is removed.
+        if (isConditionalDropdown(field)) {
+          return syncConditionalSections(updated, field.id);
+        }
+
+        return updated;
+      });
+    },
+    []
+  );
+
+  const moveField = useCallback(
+    (sectionIndex, from, to) => {
+      setSections((prev) =>
+        prev.map((section, sIndex) => {
+          if (sIndex !== sectionIndex) {
+            return section;
+          }
+
+          if (
+            from === to ||
+            from < 0 ||
+            to < 0 ||
+            from >= section.fields.length ||
+            to >= section.fields.length
+          ) {
+            return section;
+          }
+
+          const updated = [...section.fields];
+          const [moved] = updated.splice(from, 1);
+
+          updated.splice(to, 0, moved);
+
+          return {
+            ...section,
+            fields: updated,
+          };
         })
       );
     },
     []
   );
 
-  const removeFieldAt = useCallback((sectionIndex, fieldIndex) => {
-    setSections((prev) =>
-      prev.map((section, sIndex) => {
-        if (sIndex !== sectionIndex) {
-          return section;
-        }
-
-        const field = section.fields[fieldIndex];
-
-        if (!field || isIdentityField(field)) {
-          return section;
-        }
-
-        return {
-          ...section,
-          fields: section.fields.filter(
-            (_, index) => index !== fieldIndex
-          ),
-        };
-      })
-    );
-  }, []);
-
-  const moveField = useCallback((sectionIndex, from, to) => {
-    setSections((prev) =>
-      prev.map((section, sIndex) => {
-        if (sIndex !== sectionIndex) {
-          return section;
-        }
-
-        if (
-          from === to ||
-          from < 0 ||
-          to < 0 ||
-          from >= section.fields.length ||
-          to >= section.fields.length
-        ) {
-          return section;
-        }
-
-        const updated = [...section.fields];
-        const [moved] = updated.splice(from, 1);
-
-        updated.splice(to, 0, moved);
-
-        return {
-          ...section,
-          fields: updated,
-        };
-      })
-    );
-  }, []);
-
-  // -------------------------
-  // Validation
-  // -------------------------
+  /* ---------------------------------------------------------------------- */
+  /*                                Validation                              */
+  /* ---------------------------------------------------------------------- */
 
   const validate = useCallback(() => {
     const newErrors = {};
@@ -361,7 +629,7 @@ export function useCreateForm() {
     }
 
     if (sections.length === 0) {
-      newErrors.sections = "Add at least one section";
+      newErrors.sections = "Add at least one page";
 
       return {
         ...newErrors,
@@ -377,7 +645,7 @@ export function useCreateForm() {
       const sectionProblems = [];
 
       if (!section.title.trim()) {
-        sectionProblems.push("Section title is required");
+        sectionProblems.push("Page title is required");
       }
 
       if (
@@ -385,11 +653,11 @@ export function useCreateForm() {
         !SECTION_ID_RE.test(section.id) ||
         section.id === SUBMIT
       ) {
-        sectionProblems.push("Invalid section ID");
+        sectionProblems.push("Invalid page ID");
       }
 
       if (sectionIds.has(section.id)) {
-        sectionProblems.push("Section IDs must be unique");
+        sectionProblems.push("Page IDs must be unique");
       }
 
       sectionIds.add(section.id);
@@ -430,14 +698,12 @@ export function useCreateForm() {
         if (!label) {
           fieldErrors[sectionIndex][fieldIndex] =
             "Field label is required";
-
           return;
         }
 
         if (!ALLOWED_TYPES.includes(field.type)) {
           fieldErrors[sectionIndex][fieldIndex] =
             "Choose a valid field type";
-
           return;
         }
 
@@ -446,7 +712,6 @@ export function useCreateForm() {
         if (!generatedId) {
           fieldErrors[sectionIndex][fieldIndex] =
             "Use a label containing at least one letter or number";
-
           return;
         }
 
@@ -475,7 +740,8 @@ export function useCreateForm() {
             fieldErrors[sectionIndex][fieldIndex] =
               "Add at least one option";
           } else if (
-            new Set(options).size !== options.length
+            new Set(options.map(normalizeOption)).size !==
+            options.length
           ) {
             fieldErrors[sectionIndex][fieldIndex] =
               "Options must be unique";
@@ -503,12 +769,16 @@ export function useCreateForm() {
                 "Each route must use an existing option";
             }
 
-            if (seenOptions.has(route.option)) {
+            const normalizedRouteOption = normalizeOption(
+              route.option
+            );
+
+            if (seenOptions.has(normalizedRouteOption)) {
               fieldErrors[sectionIndex][fieldIndex] =
                 "An option cannot have more than one route";
             }
 
-            seenOptions.add(route.option);
+            seenOptions.add(normalizedRouteOption);
 
             const targetIndex =
               route.goToSection === SUBMIT
@@ -568,9 +838,9 @@ export function useCreateForm() {
     };
   }, [formData, sections]);
 
-  // -------------------------
-  // Backend payload
-  // -------------------------
+  /* ---------------------------------------------------------------------- */
+  /*                              Backend Payload                            */
+  /* ---------------------------------------------------------------------- */
 
   const buildPayload = useCallback(() => {
     const payload = {
@@ -659,9 +929,9 @@ export function useCreateForm() {
     return payload;
   }, [formData, sections]);
 
-  // -------------------------
-  // Submit
-  // -------------------------
+  /* ---------------------------------------------------------------------- */
+  /*                                   Submit                                */
+  /* ---------------------------------------------------------------------- */
 
   const handleSubmit = useCallback(async () => {
     setErrors({});
@@ -670,7 +940,6 @@ export function useCreateForm() {
       setErrors({
         general: "You do not have permission to create forms.",
       });
-
       return;
     }
 
@@ -691,9 +960,14 @@ export function useCreateForm() {
     setIsSubmitting(true);
 
     try {
-      const payload = buildPayload();
+     const payload = buildPayload();
 
-      await api.post("/form", payload);
+console.log(
+  "CREATE FORM PAYLOAD:",
+  JSON.stringify(payload, null, 2)
+);
+
+await api.post("/form", payload);
 
       setFormData({ ...INITIAL_FORM_DATA });
       setSections(createInitialSections());

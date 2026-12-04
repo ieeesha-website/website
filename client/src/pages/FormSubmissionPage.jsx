@@ -92,7 +92,8 @@ export default function FormSubmissionPage() {
   const [alreadySubmitted, setAlreadySubmitted] = useState(false);
   const [checkingSubmission, setCheckingSubmission] = useState(true);
 
-  // Section navigation state.
+  // Page navigation state.
+  // This stores the actual path followed by the current user.
   const [activeSectionIndex, setActiveSectionIndex] = useState(0);
   const [visitedSectionIds, setVisitedSectionIds] = useState([]);
 
@@ -137,6 +138,7 @@ export default function FormSubmissionPage() {
   }, [user?._id, id]);
 
   // Support both the new sections structure and older flat forms.
+  // The backend still uses "sections"; the public UI calls them Pages.
   const sections = useMemo(() => {
     if (form?.sections?.length) {
       return form.sections;
@@ -177,13 +179,29 @@ export default function FormSubmissionPage() {
     [form]
   );
 
-  // Determine where the current section should go.
+  // Get the user's current path up to the active page.
+  // This excludes pages that the user visited and then went back from.
+  const currentPath = useMemo(() => {
+    if (!currentSection) return [];
+
+    const currentPathIndex = visitedSectionIds.indexOf(
+      currentSection.id
+    );
+
+    if (currentPathIndex === -1) {
+      return [currentSection.id];
+    }
+
+    return visitedSectionIds.slice(0, currentPathIndex + 1);
+  }, [currentSection, visitedSectionIds]);
+
+  // Determine where the current page should go.
   // A matching field route takes priority over section.nextSection.
   const nextDestination = useMemo(() => {
     if (!currentSection) return SUBMIT_DESTINATION;
 
     const routingField = currentFields.find(
-      (field) => field.routes?.length
+      (field) => Array.isArray(field.routes) && field.routes.length > 0
     );
 
     if (routingField) {
@@ -195,7 +213,7 @@ export default function FormSubmissionPage() {
           : selectedValue === route.option
       );
 
-      if (matchingRoute) {
+      if (matchingRoute?.goToSection) {
         return matchingRoute.goToSection;
       }
     }
@@ -214,6 +232,17 @@ export default function FormSubmissionPage() {
   ]);
 
   const isFinalStep = nextDestination === SUBMIT_DESTINATION;
+
+  // Dynamic progress:
+  // The total grows only when the next page becomes known.
+  const currentPageNumber = Math.max(1, currentPath.length);
+
+  const totalKnownPages =
+    currentPageNumber + (isFinalStep ? 0 : 1);
+
+  const progressPercentage = Math.round(
+    (currentPageNumber / totalKnownPages) * 100
+  );
 
   const handleChange = (fieldId, value) => {
     setTypedAnswers((prev) => ({
@@ -304,7 +333,16 @@ export default function FormSubmissionPage() {
       );
 
       if (invalidSectionIndex !== -1) {
+        const invalidSectionId = sections[invalidSectionIndex].id;
+        const invalidPathIndex = sectionPath.indexOf(invalidSectionId);
+
         setActiveSectionIndex(invalidSectionIndex);
+
+        if (invalidPathIndex !== -1) {
+          setVisitedSectionIds(
+            sectionPath.slice(0, invalidPathIndex + 1)
+          );
+        }
       }
 
       return;
@@ -328,7 +366,7 @@ export default function FormSubmissionPage() {
     }
   };
 
-  // Validate the current section, then navigate or submit.
+  // Validate the current page, then navigate or submit.
   const handleNext = async (e) => {
     e.preventDefault();
 
@@ -351,15 +389,17 @@ export default function FormSubmissionPage() {
 
     setErrors({});
 
+    // Keep only the path up to the current page.
     const currentPathIndex = visitedSectionIds.indexOf(
       currentSection.id
     );
 
     const pathSoFar =
       currentPathIndex === -1
-        ? [...visitedSectionIds, currentSection.id]
+        ? [currentSection.id]
         : visitedSectionIds.slice(0, currentPathIndex + 1);
 
+    // Final page: submit only the answers from the actual path.
     if (nextDestination === SUBMIT_DESTINATION) {
       await submitCurrentPath(pathSoFar);
       return;
@@ -369,21 +409,29 @@ export default function FormSubmissionPage() {
       (section) => section.id === nextDestination
     );
 
-    if (nextIndex === -1) {
+    // Prevent invalid destinations and navigation loops.
+    if (
+      nextIndex === -1 ||
+      pathSoFar.includes(nextDestination)
+    ) {
       setErrors({
-        form: "The next section could not be found. Please contact the form administrator.",
+        form:
+          "The next page could not be found. Please contact the form administrator.",
       });
       return;
     }
 
+    // Add the destination to the user's actual path.
     setVisitedSectionIds([...pathSoFar, nextDestination]);
     setActiveSectionIndex(nextIndex);
   };
 
   // Navigate back along the path the member actually followed.
   const handleBack = () => {
+    if (!currentSection) return;
+
     const currentPathIndex = visitedSectionIds.indexOf(
-      currentSection?.id
+      currentSection.id
     );
 
     if (currentPathIndex <= 0) return;
@@ -396,6 +444,12 @@ export default function FormSubmissionPage() {
     );
 
     if (previousIndex !== -1) {
+      // Remove pages after the previous page.
+      // This is important if the user changes their routing answer.
+      setVisitedSectionIds(
+        visitedSectionIds.slice(0, currentPathIndex)
+      );
+
       setActiveSectionIndex(previousIndex);
       setErrors({});
     }
@@ -880,36 +934,29 @@ export default function FormSubmissionPage() {
                 onSubmit={handleNext}
                 className="flex flex-col gap-5"
               >
-                {/* Section progress */}
+                {/* Dynamic Page Progress */}
                 {sections.length > 1 && (
                   <div className="mb-2">
                     <div className="flex items-center justify-between text-xs text-muted mb-2">
                       <span>
-                        Section {activeSectionIndex + 1} of {sections.length}
+                        Page {currentPageNumber} of {totalKnownPages}
                       </span>
 
-                      <span>
-                        {Math.round(
-                          ((activeSectionIndex + 1) / sections.length) * 100
-                        )}
-                        %
-                      </span>
+                      <span>{progressPercentage}%</span>
                     </div>
 
                     <div className="h-1.5 rounded-full bg-border overflow-hidden">
                       <div
-                        className="h-full bg-primary rounded-full transition-all"
+                        className="h-full bg-primary rounded-full transition-all duration-300"
                         style={{
-                          width: `${
-                            ((activeSectionIndex + 1) / sections.length) * 100
-                          }%`,
+                          width: `${progressPercentage}%`,
                         }}
                       />
                     </div>
                   </div>
                 )}
 
-                {/* Current section title */}
+                {/* Current Page Title */}
                 {currentSection?.title && (
                   <div className="mb-1">
                     <h2 className="text-lg font-bold text-foreground">
@@ -924,7 +971,7 @@ export default function FormSubmissionPage() {
                   </div>
                 )}
 
-                {/* Current section fields only */}
+                {/* Current Page Fields Only */}
                 {currentFields.map((field) => renderField(field))}
 
                 {errors.form && (
@@ -956,7 +1003,7 @@ export default function FormSubmissionPage() {
 
                 {/* Navigation buttons */}
                 <div className="flex gap-3">
-                  {visitedSectionIds.indexOf(currentSection?.id) > 0 && (
+                  {currentPath.length > 1 && (
                     <button
                       type="button"
                       onClick={handleBack}
