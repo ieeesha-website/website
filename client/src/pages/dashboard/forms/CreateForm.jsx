@@ -1,11 +1,29 @@
 import React, { useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
-import { X, GripVertical, Check, Trash2, Loader2, ArrowLeft, Lock, Sparkles, Eye } from "lucide-react";
+import {
+  X,
+  GripVertical,
+  Check,
+  Trash2,
+  Loader2,
+  ArrowLeft,
+  Lock,
+  Sparkles,
+  Eye,
+  GitBranch,
+  MoreVertical,
+  Plus,
+} from "lucide-react";
+
 import { useCreateForm } from "../../../hooks/dashboard/forms/useCreateForm";
 import { FIELD_TYPE_OPTIONS } from "../../../data/fieldTypes";
 import { FORM_TYPE_OPTIONS } from "../../../data/formTypes";
-import { templatesForCategory, fillSubject } from "../../../data/emailTemplates";
+import {
+  templatesForCategory,
+  fillSubject,
+} from "../../../data/emailTemplates";
+
 import SectionCard from "../../../components/ui/SectionCard";
 import RequiredAsterisk from "../../../components/ui/RequiredAsterisk";
 import ToggleSwitch from "../../../components/ui/ToggleSwitch";
@@ -14,20 +32,9 @@ import EmailPreviewModal from "../../../components/dashboard/EmailPreviewModal";
 import { isIdentityField } from "../../../utils/formIdentity";
 
 const EMAIL_BODY_MAX = 5000;
+const SUBMIT_DESTINATION = "__submit__";
 
-// The placeholders worth putting in front of an author.
-//
-// `label` is only what the chip shows. Clicking still inserts `token`, the full
-// db-... form, because that is what server/utils/sendEmail.js resolves. The
-// short form is a display convention, not a second syntax - so an author who
-// types one by hand, or pastes an old message, still behaves the same.
-//
-// Curated rather than exhaustive. db-user allows fifteen fields and
-// db-submissions seven; an author picking a chip wants the handful they will
-// actually use, and the search box is there for the rest. The account fields
-// here are the ones a submission email normally greets someone with.
 const QUICK_TOKENS = [
-  // The submitter's own account. Blank for a guest, by design.
   { label: "+name", token: "db-user[name]", hint: "The member's full name" },
   { label: "+email", token: "db-user[email]", hint: "The member's email" },
   { label: "+phone", token: "db-user[phone]", hint: "The member's phone" },
@@ -36,190 +43,485 @@ const QUICK_TOKENS = [
   { label: "+year", token: "db-user[yearOfStudy]", hint: "Their year of study" },
   { label: "+committee", token: "db-user[committee]", hint: "The committee they applied to" },
   { label: "+interests", token: "db-user[interests]", hint: "Their interests, comma separated" },
-
-  // Values on the submission itself. These resolve for guests too, because the
-  // answers exist whether or not the submitter has an account.
   { label: "+formTitle", token: "db-submissions[formTitle]", hint: "This form's title" },
   { label: "+formType", token: "db-submissions[formType]", hint: "This form's type" },
   { label: "+ticketCode", token: "db-submissions[ticketCode]", hint: "The submitter's ticket code" },
   { label: "+submittedAt", token: "db-submissions[submittedAt]", hint: "When they submitted" },
-
-  // Attendance only: the server drops these on a form with no QR rather than
-  // sending a broken image tag.
-  { label: "+qrCode", token: "db-submissions[qrCode]", hint: "The ticket QR image, as an <img> tag", attendanceOnly: true },
-  { label: "+qrUrl", token: "db-submissions[qrUrl]", hint: "The raw QR image address", attendanceOnly: true },
+  {
+    label: "+qrCode",
+    token: "db-submissions[qrCode]",
+    hint: "The ticket QR image, as an img tag",
+    attendanceOnly: true,
+  },
+  {
+    label: "+qrUrl",
+    token: "db-submissions[qrUrl]",
+    hint: "The raw QR image address",
+    attendanceOnly: true,
+  },
 ];
 
-// One search over both the curated chips and this form's own answer fields.
-// Matches the short label, the full token and the hint, so "year" finds +year
-// and "Year of Study" finds the form field of that name.
 const tokenMatches = (query, label, token, hint) => {
   const q = query.trim().toLowerCase();
+
   if (!q) return true;
-  return [label, token, hint || ""].some((s) => s.toLowerCase().includes(q));
+
+  return [label, token, hint || ""].some((value) =>
+    value.toLowerCase().includes(q)
+  );
 };
 
-function FieldRow({ field, index, updateFieldAt, removeFieldAt, dragIndex, setDragIndex, moveField, error }) {
-  const hasOptions = field.type === "Dropdown" || field.type === "Checkbox";
-  const isDragging = dragIndex === index;
-  // Full Name and Email ship with every form and cannot be removed, renamed or
-  // made optional, so their controls are shown as fixed rather than simply
-  // inert. useCreateForm enforces the same thing on the state.
+const isChoiceType = (type) => type === "Dropdown" || type === "Checkbox";
+
+const normalize = (value) => String(value || "").trim().toLowerCase();
+
+const INPUT_CLASS =
+  "w-full h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2.5 text-[11px] text-foreground focus:outline-none focus:border-primary";
+
+/* -------------------------------------------------------------------------- */
+/*                                  Field Row                                 */
+/* -------------------------------------------------------------------------- */
+
+function FieldRow({
+  field,
+  sectionIndex,
+  index,
+  sections,
+  updateFieldAt,
+  removeFieldAt,
+  dragIndex,
+  setDragIndex,
+  moveField,
+  error,
+}) {
+  const hasOptions = isChoiceType(field.type);
+  const isDropdown = field.type === "Dropdown";
   const locked = isIdentityField(field);
+  const conditionalOn = field.conditionalLogicEnabled !== false;
+  const [menuOpen, setMenuOpen] = useState(false);
 
-  const handleTypeChange = (newType) => {
-    updateFieldAt(index, { type: newType });
+  const isDragging =
+    dragIndex?.sectionIndex === sectionIndex &&
+    dragIndex?.fieldIndex === index;
+
+  const update = (patch) => updateFieldAt(sectionIndex, index, patch);
+
+  const handleOptionChange = (optionIndex, value) => {
+    const options = [...(field.options || [])];
+    const oldValue = options[optionIndex];
+    options[optionIndex] = value;
+    const routes = (field.routes || []).map((route) =>
+      route.option === oldValue ? { ...route, option: value } : route
+    );
+
+    // Keep the chosen destination attached to the renamed option.
+    const optionDestinations = { ...(field.optionDestinations || {}) };
+    const oldKey = normalize(oldValue);
+    const newKey = normalize(value);
+    if (oldKey !== newKey && oldKey in optionDestinations) {
+      optionDestinations[newKey] = optionDestinations[oldKey];
+      delete optionDestinations[oldKey];
+    }
+
+    update({ options, routes, optionDestinations });
   };
 
-  const handleOptionChange = (optIndex, value) => {
-    const updated = [...(field.options || [])];
-    updated[optIndex] = value;
-    updateFieldAt(index, { options: updated });
+  const addOption = () => update({ options: [...(field.options || []), ""] });
+
+  const removeOption = (optionIndex) => {
+    const removedOption = field.options[optionIndex];
+    const optionDestinations = { ...(field.optionDestinations || {}) };
+    delete optionDestinations[normalize(removedOption)];
+
+    update({
+      options: field.options.filter((_, position) => position !== optionIndex),
+      routes: (field.routes || []).filter((route) => route.option !== removedOption),
+      optionDestinations,
+    });
   };
 
-  const addOption = () => {
-    updateFieldAt(index, { options: [...(field.options || []), ""] });
+  // Where a Dropdown option sends the user ("" = continue to next section).
+  const setDestination = (option, destination) =>
+    update({
+      optionDestinations: {
+        ...(field.optionDestinations || {}),
+        [normalize(option)]: destination,
+      },
+    });
+
+  const updateRoute = (option, destination) => {
+    const routes = (field.routes || []).filter((route) => route.option !== option);
+    if (destination) routes.push({ option, goToSection: destination });
+    update({ routes });
   };
 
-  const removeOption = (optIndex) => {
-    const updated = field.options.filter((_, i) => i !== optIndex);
-    updateFieldAt(index, { options: updated });
+  const routeForOption = (option) =>
+    (field.routes || []).find((route) => route.option === option)?.goToSection || "";
+
+  const handleTypeChange = (type) => {
+    if (!isChoiceType(type)) {
+      update({ type, options: undefined, routes: [] });
+      return;
+    }
+    update({ type, options: field.options?.length ? field.options : ["Option 1"], routes: [] });
   };
+
+  // Keep empty options visible while the user is typing; filtering them here
+  // unmounts the input immediately after Add Option.
+  const visibleOptions = field.options || [];
 
   return (
     <div
-      draggable
-      onDragStart={() => setDragIndex(index)}
-      onDragOver={(e) => {
-        if (dragIndex === null || dragIndex === index) return;
-        e.preventDefault();
-        moveField(dragIndex, index);
-        setDragIndex(index);
+      draggable={!locked}
+      onDragStart={() => setDragIndex({ sectionIndex, fieldIndex: index })}
+      onDragOver={(event) => {
+        if (!dragIndex || dragIndex.sectionIndex !== sectionIndex || dragIndex.fieldIndex === index) return;
+        event.preventDefault();
+        moveField(sectionIndex, dragIndex.fieldIndex, index);
+        setDragIndex({ sectionIndex, fieldIndex: index });
       }}
       onDragEnd={() => setDragIndex(null)}
       className={`border-b transition-opacity ${error ? "border-red-300 dark:border-red-800/60 bg-red-50/40 dark:bg-red-950/20" : "border-gray-200 dark:border-[#222936]"} last:border-b-0 ${isDragging ? "opacity-40" : ""}`}
     >
-      <div className="flex items-start gap-2 px-5 py-3">
-        <div className="pt-2.5 text-muted shrink-0 cursor-grab">
-          <GripVertical size={16} />
+      <div className="flex flex-wrap sm:flex-nowrap items-start gap-2 px-3 py-2.5">
+        <div className="pt-2 text-muted shrink-0 cursor-grab">
+          <GripVertical size={13} />
         </div>
 
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-[130px]">
           <input
-            type="text"
-            value={field.label}
-            onChange={(e) => updateFieldAt(index, { label: e.target.value })}
+            value={field.label || ""}
+            onChange={(event) => update({ label: event.target.value })}
             placeholder="Field label"
             readOnly={locked}
-            title={
-              locked
-                ? "Every form collects a name and an email, so this field is always present and required"
-                : undefined
-            }
-            className={`w-full rounded-lg border bg-white dark:bg-[#111827] px-3 py-2 text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:ring-1 transition-colors ${error ? "border-red-400 dark:border-red-700 focus:border-red-500 focus:ring-red-500/30" : "border-gray-200 dark:border-[#222936] focus:border-primary focus:ring-primary/30"} ${locked ? "cursor-not-allowed bg-gray-50 dark:bg-[#0d1421] text-muted" : ""}`}
+            className={INPUT_CLASS}
           />
 
-          {hasOptions && (
-            <div className="mt-2 space-y-1.5">
-              {(field.options || []).map((opt, oi) => (
-                <div key={oi} className="flex items-center gap-1.5">
+          {/* Checkbox options */}
+          {field.type === "Checkbox" && (
+            <div className="mt-2 space-y-2">
+              {visibleOptions.map((option, optionIndex) => (
+                <div key={optionIndex} className="flex items-center gap-2">
                   <input
-                    type="text"
-                    value={opt}
-                    onChange={(e) => handleOptionChange(oi, e.target.value)}
-                    placeholder={`Option ${oi + 1}`}
-                    className="flex-1 rounded-md border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
+                    value={option}
+                    onChange={(event) => handleOptionChange(optionIndex, event.target.value)}
+                    placeholder={`Option ${optionIndex + 1}`}
+                    className={`flex-1 ${INPUT_CLASS}`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => removeOption(oi)}
-                    aria-label={`Remove option ${oi + 1}`}
-                    className="text-muted hover:text-red-500 transition-colors shrink-0"
-                  >
-                    <X size={14} />
+                  <button type="button" onClick={() => removeOption(optionIndex)} aria-label="Remove option" className="text-muted hover:text-red-500">
+                    <X size={13} />
                   </button>
                 </div>
               ))}
-              <button
-                type="button"
-                onClick={addOption}
-                className="text-xs font-medium text-primary hover:text-primary-dark transition-colors"
-              >
+              <button type="button" onClick={addOption} className="text-[11px] font-medium text-primary">
                 + Add Option
               </button>
+            </div>
+          )}
+
+          {/* Checkbox conditional logic */}
+          {field.type === "Checkbox" && (
+            <div className="mt-3 rounded-lg border border-gray-200 dark:border-[#273449] p-3">
+              <div className="flex items-center gap-2 mb-2">
+                <GitBranch size={13} className="text-primary" />
+                <span className="text-[11px] font-semibold text-foreground">Conditional Logic</span>
+              </div>
+              <p className="text-[10px] text-muted mb-2">Choose where each answer should take the user.</p>
+              {visibleOptions.map((option, optionIndex) => (
+                <div key={`${option}-${optionIndex}`} className="flex items-center gap-2 mb-2">
+                  <span className="flex-1 text-[11px] text-foreground">{option}</span>
+                  <select
+                    value={routeForOption(option)}
+                    onChange={(event) => updateRoute(option, event.target.value)}
+                    className="w-40 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 py-1.5 text-[11px] text-foreground"
+                  >
+                    <option value="">Default flow</option>
+                    {sections
+                      .slice(sectionIndex + 1)
+                      .filter((section) => !section.generatedByFieldId)
+                      .map((section) => (
+                        <option key={section.id} value={section.id}>
+                          {section.title || section.id}
+                        </option>
+                      ))}
+                    <option value={SUBMIT_DESTINATION}>Submit form</option>
+                  </select>
+                </div>
+              ))}
             </div>
           )}
         </div>
 
         <select
           value={field.type}
-          onChange={(e) => handleTypeChange(e.target.value)}
+          onChange={(event) => handleTypeChange(event.target.value)}
           disabled={locked}
-          title={locked ? "This field is always a text input" : undefined}
-          aria-label={`Field type for ${field.label || `field ${index + 1}`}`}
-          className="w-[130px] shrink-0 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] px-2.5 py-2 text-xs text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-muted dark:disabled:bg-[#0d1421]"
+          className="w-[96px] h-8 shrink-0 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 text-[10px] text-foreground"
         >
-          {FIELD_TYPE_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
+          {FIELD_TYPE_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
             </option>
           ))}
         </select>
 
-        <div className="w-[70px] shrink-0 flex justify-center pt-0.5">
-          <button
-            type="button"
-            onClick={() => updateFieldAt(index, { required: !field.required })}
-            disabled={locked}
-            title={
-              locked
-                ? "Full Name and Email are always required"
-                : "Toggle whether this field must be filled in"
-            }
-            className={`text-[11px] font-bold px-2.5 py-1.5 rounded-full border transition-colors disabled:cursor-not-allowed ${
-              field.required
-                ? "bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 border-green-200 dark:border-green-700/40"
-                : "bg-gray-50 dark:bg-gray-800 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-gray-700"
-            }`}
-          >
-            {field.required ? "Yes" : "No"}
-          </button>
+        <div className="w-[46px] shrink-0 flex justify-center">
+          {!(isDropdown && conditionalOn) && (
+            <button
+              type="button"
+              onClick={() => update({ required: !field.required })}
+              disabled={locked}
+              className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${field.required ? "bg-emerald-900/50 text-emerald-400" : "bg-gray-100 dark:bg-gray-800 text-gray-400"}`}
+            >
+              {field.required ? "Yes" : "No"}
+            </button>
+          )}
         </div>
 
-        {locked ? (
-          // Stands in for the delete button so the row keeps its width, and says
-          // why there is nothing to click.
-          <span
-            className="pt-2 shrink-0"
-            title="Every form collects a name and an email, so this field cannot be removed"
-          >
-            <Lock size={15} className="text-muted/70" />
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={() => removeFieldAt(index)}
-            aria-label={`Remove ${field.label || `field ${index + 1}`}`}
-            className="pt-2 text-muted hover:text-red-500 transition-colors shrink-0"
-          >
-            <Trash2 size={15} />
-          </button>
-        )}
+        {/* Row actions: conditional-logic toggle (Dropdown only) + delete / lock */}
+        <div className="flex items-center gap-2 pt-1.5 shrink-0">
+          {isDropdown && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={conditionalOn}
+              aria-label="Go to section based on answer"
+              title="Go to section based on answer"
+              onClick={() => update({ conditionalLogicEnabled: !conditionalOn })}
+              className={`relative inline-flex h-[18px] w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${conditionalOn ? "bg-[#2563EB]" : "bg-gray-300 dark:bg-gray-600"}`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${conditionalOn ? "translate-x-[18px]" : "translate-x-[2px]"}`}
+              />
+            </button>
+          )}
+
+          {locked ? (
+            <span className="text-gray-500">
+              <Lock size={12} />
+            </span>
+          ) : isDropdown ? (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((open) => !open)}
+                aria-label="Question options"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                className="p-0.5 text-gray-500 hover:text-foreground"
+              >
+                <MoreVertical size={15} />
+              </button>
+
+              {menuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setMenuOpen(false)}
+                    className="fixed inset-0 z-10 cursor-default"
+                  />
+
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1 z-20 min-w-[150px] rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] py-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        removeFieldAt(sectionIndex, index);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                    >
+                      <Trash2 size={13} /> Delete question
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => removeFieldAt(sectionIndex, index)}
+              aria-label="Remove field"
+              className="text-gray-500 hover:text-red-500"
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
-      {error && (
-        <p className="px-5 pb-3 pl-11 text-xs text-red-500">{error}</p>
+      {/* Dropdown options + "Go to section based on answer" */}
+      {isDropdown && (
+        <div className="px-3 pb-3 pl-10">
+          {conditionalOn && (
+            <p className="text-[11px] font-semibold text-primary mb-2">
+              Go to section based on answer
+            </p>
+          )}
+
+          <div className="space-y-2">
+            {visibleOptions.map((option, optionIndex) => {
+              return (
+                <div key={`${field.id}-option-${optionIndex}`} className="flex items-center gap-2">
+                  <span className="w-4 text-right text-[11px] text-muted shrink-0">
+                    {optionIndex + 1}.
+                  </span>
+
+                  <input
+                    value={option}
+                    onChange={(event) => handleOptionChange(optionIndex, event.target.value)}
+                    placeholder={`Option ${optionIndex + 1}`}
+                    className={`flex-1 min-w-0 ${INPUT_CLASS}`}
+                  />
+
+                  {conditionalOn && (
+                    <select
+                      value={routeForOption(option)}
+                      onChange={(event) => setDestination(option, event.target.value)}
+                      aria-label={`Destination for ${option || "option"}`}
+                      className="w-[46%] max-w-[260px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2.5 text-[11px] text-foreground focus:outline-none focus:border-primary"
+                    >
+                      <option value="">Continue to next section</option>
+
+                      {sections.map((target, targetIndex) =>
+                        targetIndex > sectionIndex ? (
+                          <option key={target.id} value={target.id}>
+                            Go to section {targetIndex + 1} ({target.title || target.id})
+                          </option>
+                        ) : null
+                      )}
+
+                      <option value={SUBMIT_DESTINATION}>Submit form</option>
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => removeOption(optionIndex)}
+                    aria-label="Remove option"
+                    className="text-gray-500 hover:text-red-500 shrink-0"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={addOption}
+            className="mt-2 inline-flex items-center gap-1 pl-6 text-[11px] font-medium text-primary hover:text-blue-400"
+          >
+            <Plus size={12} /> Add option
+          </button>
+        </div>
       )}
+
+      {error && <p className="px-5 pb-2 pl-10 text-[11px] text-red-500">{error}</p>}
     </div>
   );
 }
 
+/* -------------------------------------------------------------------------- */
+/*                                Add Field Row                               */
+/* -------------------------------------------------------------------------- */
+
+function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState("TextInput");
+  const [editing, setEditing] = useState(false);
+
+  const handleAdd = () => {
+    if (!label.trim()) return;
+    addField(sectionIndex, {
+      label: label.trim(),
+      type,
+      required: false,
+      ...(isChoiceType(type) ? { options: ["Option 1"], routes: [] } : {}),
+    });
+    setLabel("");
+    setType("TextInput");
+    setEditing(false);
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleAdd();
+    }
+  };
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        onClick={() => setEditing(true)}
+        className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-primary hover:text-blue-400"
+      >
+        <Plus size={12} /> {buttonLabel}
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        type="text"
+        autoFocus
+        value={label}
+        onChange={(event) => setLabel(event.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder="New question label"
+        className="flex-1 min-w-[120px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-3 text-[11px] text-foreground focus:outline-none focus:border-primary"
+      />
+      <select
+        value={type}
+        onChange={(event) => setType(event.target.value)}
+        aria-label="New question type"
+        className="w-[96px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 text-[10px] text-foreground"
+      >
+        {FIELD_TYPE_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={handleAdd}
+        disabled={!label.trim()}
+        aria-label={buttonLabel}
+        className="inline-flex items-center justify-center gap-1 px-2.5 h-8 rounded-md bg-primary text-white text-[11px] font-semibold disabled:opacity-40"
+      >
+        <Check size={13} /> Add
+      </button>
+      <button type="button" onClick={() => setEditing(false)} className="text-[11px] text-muted">
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                 Create Form                                */
+/* -------------------------------------------------------------------------- */
+
 export default function CreateForm() {
   const navigate = useNavigate();
+
   const {
     formData,
     updateField,
+    sections,
     fieldsList,
+    updateSectionAt,
+    removeSectionAt,
+    addSection,
     addField,
     updateFieldAt,
     removeFieldAt,
@@ -230,52 +532,49 @@ export default function CreateForm() {
   } = useCreateForm();
 
   const [dragIndex, setDragIndex] = useState(null);
-  const [newFieldLabel, setNewFieldLabel] = useState("");
-  const [newFieldType, setNewFieldType] = useState("TextInput");
-  // The body editor, so a template can be dropped in at the caret instead of
-  // over the top of whatever the author has already written.
+  const [menuSectionId, setMenuSectionId] = useState(null);
+
   const emailBodyRef = useRef(null);
-  // Set when a template click needs confirming, holding what to apply once the
-  // author agrees. Null means the popup is closed.
+
   const [pendingTemplate, setPendingTemplate] = useState(null);
   const [previewOpen, setPreviewOpen] = useState(false);
-  // Filters the placeholder chips. Empty means "show the curated set".
   const [tokenQuery, setTokenQuery] = useState("");
 
-  // Insert a short snippet (a token) at the caret, or at the end when the editor
-  // was never focused. This is what the clickable token chips call.
+  /* --------------------------- Email Body Editor -------------------------- */
+
   const insertAtCursor = (snippet) => {
     const current = formData.submissionEmailBody || "";
+
     if (current.length + snippet.length > EMAIL_BODY_MAX) {
-      toast.error(`That would make the message ${current.length + snippet.length} characters, over the ${EMAIL_BODY_MAX} limit.`);
+      toast.error(
+        `That would make the message ${
+          current.length + snippet.length
+        } characters, over the ${EMAIL_BODY_MAX} limit.`
+      );
       return;
     }
-    const el = emailBodyRef.current;
-    const at = el && el.selectionStart !== null ? el.selectionStart : current.length;
-    const next = current.slice(0, at) + snippet + current.slice(at);
+
+    const element = emailBodyRef.current;
+
+    const position =
+      element && element.selectionStart !== null
+        ? element.selectionStart
+        : current.length;
+
+    const next = current.slice(0, position) + snippet + current.slice(position);
+
     updateField("submissionEmailBody", next);
+
     requestAnimationFrame(() => {
-      if (el) {
-        el.focus();
-        el.setSelectionRange(at + snippet.length, at + snippet.length);
+      if (element) {
+        element.focus();
+        element.setSelectionRange(position + snippet.length, position + snippet.length);
       }
     });
   };
 
-  // Apply a ready-made template.
-  //
-  // Selecting a template sets BOTH the subject and the body, so the whole message
-  // matches the template the author clicked on. `mode` decides what happens to
-  // text that is already there:
-  //   "apply" (the default) sets the subject and the body, after confirming
-  //             anything already written is about to be replaced.
-  //   "insert" leaves the subject alone and splices the body in at the caret,
-  //             keeping every character already written.
-  //
-  // The confirm is an in-app popup rather than window.confirm: a native dialog
-  // looks out of place next to the rest of the builder, and it cannot be styled
-  // to match. It now also fires when only the subject has been written, which
-  // window.confirm's body-only check used to miss.
+  /* ---------------------------- Email Templates --------------------------- */
+
   const applyEmailTemplate = (template, mode = "apply") => {
     const current = formData.submissionEmailBody || "";
     const hasSubject = (formData.submissionEmailSubject || "").trim();
@@ -288,30 +587,42 @@ export default function CreateForm() {
     commitEmailTemplate(template, mode);
   };
 
-  // The part that actually writes the template, once nothing is in the way.
   const commitEmailTemplate = (template, mode) => {
     const current = formData.submissionEmailBody || "";
 
     const nextSubject = fillSubject(template.subject, formData.title);
+
     let next;
     let where;
 
     if (mode === "insert") {
-      const el = emailBodyRef.current;
-      // No caret (the field was never focused) means the natural place is the end.
-      const start = el && el.selectionStart !== null ? el.selectionStart : current.length;
-      const end = el && el.selectionEnd !== null ? el.selectionEnd : current.length;
+      const element = emailBodyRef.current;
+
+      const start =
+        element && element.selectionStart !== null
+          ? element.selectionStart
+          : current.length;
+
+      const end =
+        element && element.selectionEnd !== null
+          ? element.selectionEnd
+          : current.length;
+
       const before = current.slice(0, start);
       const after = current.slice(end);
-      // Keep the pasted block on its own lines so it does not run into the
-      // author's sentence above or below it.
+
       const openGap = before && !/\n\s*$/.test(before) ? "\n\n" : "";
       const closeGap = after && !/^\s*\n/.test(after) ? "\n\n" : "";
+
       next = before + openGap + template.body + closeGap + after;
+
       where = "inserted at your cursor";
     } else {
       next = template.body;
-      where = current.trim() ? "replaced your subject and message" : "applied to your subject and message";
+
+      where = current.trim()
+        ? "replaced your subject and message"
+        : "applied to your subject and message";
     }
 
     if (next.length > EMAIL_BODY_MAX) {
@@ -322,45 +633,34 @@ export default function CreateForm() {
     }
 
     updateField("submissionEmailBody", next);
-    // A template is a complete message, so the subject goes with it. "insert"
-    // is the exception: that path is for grafting a block into a message the
-    // author is still composing, so its subject is theirs to keep.
+
     if (mode !== "insert") {
       updateField("submissionEmailSubject", nextSubject);
     }
 
     toast.success(`${template.label} ${where}.`);
+
     if (mode === "insert") {
-      // Put the caret just after the block so typing continues from there.
-      const el = emailBodyRef.current;
-      if (el) {
+      const element = emailBodyRef.current;
+
+      if (element) {
         const caret = current.indexOf(template.body) + template.body.length;
+
         requestAnimationFrame(() => {
-          el.focus();
-          el.setSelectionRange(caret, caret);
+          element.focus();
+          element.setSelectionRange(caret, caret);
         });
       }
     }
   };
 
-  const handleConfirmAddField = () => {
-    if (!newFieldLabel.trim()) return;
-    const idx = fieldsList.length;
-    addField();
-    updateFieldAt(idx, { label: newFieldLabel.trim(), type: newFieldType });
-    setNewFieldLabel("");
-    setNewFieldType("TextInput");
-  };
-
-  const handleKeyDown = (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      handleConfirmAddField();
-    }
-  };
+  /* ------------------------------------------------------------------------ */
+  /*                                  Render                                  */
+  /* ------------------------------------------------------------------------ */
 
   return (
     <div className="min-h-screen bg-main p-4 md:p-6 space-y-5 mx-auto max-w-4xl">
+
       {/* Page Header */}
       <div className="flex items-center gap-3">
         <button
@@ -371,15 +671,19 @@ export default function CreateForm() {
         >
           <ArrowLeft size={18} />
         </button>
+
         <div>
           <h1 className="text-lg font-bold text-foreground">Create New Form</h1>
-          {/* <p className="text-sm text-muted">Build a custom form for registrations or surveys</p>*/}
         </div>
       </div>
 
-      {/* Section 1: Form Details */}
+      {/* ------------------------------------------------------------------ */}
+      {/*                            Form Details                            */}
+      {/* ------------------------------------------------------------------ */}
+
       <SectionCard>
         <h2 className="text-base font-bold text-foreground mb-5">Form Details</h2>
+
         <div className="space-y-4">
           <div>
             <label
@@ -388,17 +692,21 @@ export default function CreateForm() {
             >
               Form Title <RequiredAsterisk />
             </label>
+
             <input
               id="form-title"
               type="text"
-              value={formData.title}
-              onChange={(e) => updateField("title", e.target.value)}
-              placeholder="e.g., Recruitment 2026 Registration"
-              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
+              value={formData.title || ""}
+              onChange={(event) => updateField("title", event.target.value)}
+              placeholder="e.g. Volunteer Application"
+              className={`w-full px-3 py-2.5 rounded-lg border bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:ring-1 transition-colors ${
+                errors?.title
+                  ? "border-red-400 focus:border-red-500 focus:ring-red-500/30"
+                  : "border-gray-200 dark:border-[#222936] focus:border-primary focus:ring-primary/30"
+              }`}
             />
-            {errors?.title && (
-              <p className="mt-1 text-xs text-red-500">{errors.title}</p>
-            )}
+
+            {errors?.title && <p className="mt-1 text-xs text-red-500">{errors.title}</p>}
           </div>
 
           <div>
@@ -408,25 +716,23 @@ export default function CreateForm() {
             >
               Form Type <RequiredAsterisk />
             </label>
+
             <select
               id="form-type"
-              value={formData.type}
-              onChange={(e) => updateField("type", e.target.value)}
-              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
+              value={formData.type || ""}
+              onChange={(event) => updateField("type", event.target.value)}
+              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary"
             >
-              {FORM_TYPE_OPTIONS.map((opt) => (
-                <option
-                  key={opt.value}
-                  value={opt.value}
-                  disabled={opt.value === ""}
-                >
-                  {opt.label}
+              <option value="">Select form type</option>
+
+              {FORM_TYPE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
                 </option>
               ))}
             </select>
-            {errors?.type && (
-              <p className="mt-1 text-xs text-red-500">{errors.type}</p>
-            )}
+
+            {errors?.type && <p className="mt-1 text-xs text-red-500">{errors.type}</p>}
           </div>
 
           <div>
@@ -436,39 +742,38 @@ export default function CreateForm() {
             >
               Description
             </label>
+
             <textarea
               id="form-description"
-              value={formData.description}
-              onChange={(e) => updateField("description", e.target.value)}
-              placeholder="Add a short description for participants"
+              value={formData.description || ""}
+              onChange={(event) => updateField("description", event.target.value)}
+              placeholder="Describe what this form is for..."
               rows={3}
-              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors resize-none"
+              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary resize-y"
             />
           </div>
 
-          {/* Who is allowed to submit. Kept in Form Details because it is a
-              property of the form itself, not of its schedule. */}
           <div className="rounded-lg border border-gray-200 dark:border-[#222936] bg-gray-50 dark:bg-white/[0.03] p-4">
             <ToggleSwitch
               id="form-requires-login"
               checked={Boolean(formData.requiresLogin)}
               onChange={(value) => updateField("requiresLogin", value)}
-              onLabel="Login required"
-              offLabel="Open to all"
-              label="Require login to submit"
-              description={
-                formData.requiresLogin
-                  ? "Only signed-in members can submit this form. Guests are asked to log in before they can continue."
-                  : "Anyone can submit this form, with or without an account. Submissions are not linked to a member."
-              }
+              label="Require login"
+              description="Only logged-in users can submit this form."
+              onLabel="Required"
+              offLabel="Optional"
             />
           </div>
         </div>
       </SectionCard>
 
-      {/* Section 2: Schedule & Limits */}
+      {/* ------------------------------------------------------------------ */}
+      {/*                          Schedule & Limits                          */}
+      {/* ------------------------------------------------------------------ */}
+
       <SectionCard>
         <h2 className="text-base font-bold text-foreground mb-5">Schedule & Limits</h2>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label
@@ -477,17 +782,18 @@ export default function CreateForm() {
             >
               Start Date
             </label>
+
             <input
               id="form-start-date"
               type="date"
               value={formData.startDate || ""}
-              onChange={(e) => updateField("startDate", e.target.value)}
+              onChange={(event) => updateField("startDate", event.target.value)}
               className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
             />
-            <p className="mt-1 text-xs text-muted">
-              Defaults to now if left empty
-            </p>
+
+            <p className="mt-1 text-xs text-muted">Defaults to now if left empty</p>
           </div>
+
           <div>
             <label
               htmlFor="form-end-date"
@@ -495,20 +801,20 @@ export default function CreateForm() {
             >
               End Date
             </label>
+
             <input
               id="form-end-date"
               type="date"
               value={formData.endDate || ""}
-              onChange={(e) => updateField("endDate", e.target.value)}
+              onChange={(event) => updateField("endDate", event.target.value)}
               className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
             />
-            {errors?.endDate && (
-              <p className="mt-1 text-xs text-red-500">{errors.endDate}</p>
-            )}
-            <p className="mt-1 text-xs text-muted">
-              Defaults to +7 days if left empty
-            </p>
+
+            {errors?.endDate && <p className="mt-1 text-xs text-red-500">{errors.endDate}</p>}
+
+            <p className="mt-1 text-xs text-muted">Defaults to +7 days if left empty</p>
           </div>
+
           <div className="sm:col-span-2">
             <label
               htmlFor="form-max-submissions"
@@ -516,128 +822,210 @@ export default function CreateForm() {
             >
               Max Submissions
             </label>
+
             <input
               id="form-max-submissions"
               type="number"
               min={1}
-              value={formData.maxSubmissions || ""}
-              onChange={(e) => updateField("maxSubmissions", e.target.value)}
+              value={formData.maxSubmissions ?? ""}
+              onChange={(event) => updateField("maxSubmissions", event.target.value)}
               placeholder="e.g., 100"
-              className="w-full px-3 py-2.5 rounded-lg border bg-white dark:bg-[#111827] text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:ring-1 transition-colors border-gray-200 dark:border-[#222936] focus:border-primary focus:ring-primary/30"
+              className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
             />
+
             {errors?.maxSubmissions && (
               <p className="mt-1 text-xs text-red-500">{errors.maxSubmissions}</p>
             )}
-            <p className="mt-1 text-xs text-muted">
-              Leave empty for unlimited
-            </p>
+
+            <p className="mt-1 text-xs text-muted">Leave empty for unlimited</p>
           </div>
         </div>
       </SectionCard>
 
-      {/* Section 3: Form Fields */}
-      <SectionCard>
-        <div className="flex items-center gap-3 mb-5">
-          <h2 className="text-base font-bold text-foreground">Form Fields</h2>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary border border-primary-dark/10 dark:border-primary-light/10">
-            {fieldsList.length}{" "}
-            {fieldsList.length === 1 ? "field" : "fields"}
-          </span>
+      {/* ------------------------------------------------------------------ */}
+      {/*                             Form Fields                             */}
+      {/* ------------------------------------------------------------------ */}
+
+      <div className="space-y-5">
+        {/* Summary + Add section (sits above the first section) */}
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-muted">
+            {fieldsList.length} {fieldsList.length === 1 ? "question" : "questions"}
+            {" · "}
+            {sections.length} {sections.length === 1 ? "section" : "sections"}
+          </p>
+
+          <button
+            type="button"
+            onClick={addSection}
+            className="px-4 py-2 text-sm font-medium text-foreground bg-white dark:bg-[#1a1f2e] border border-gray-200 dark:border-[#222936] rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+          >
+            Add section
+          </button>
         </div>
 
-        <div className="rounded-xl border border-gray-200 dark:border-[#222936] overflow-hidden">
-          <div className="hidden sm:flex items-center gap-2 px-5 py-2 bg-gray-50 dark:bg-gray-800/50 border-b border-gray-200 dark:border-[#222936]">
-            <div className="w-6 shrink-0" />
-            <div className="flex-1">
-              <span className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                Field Label
-              </span>
-            </div>
-            <div className="w-[130px] shrink-0">
-              <span className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                Type
-              </span>
-            </div>
-            <div className="w-[70px] shrink-0 text-center">
-              <span className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                Required
-              </span>
-            </div>
-            <div className="w-8 shrink-0" />
-          </div>
+        {sections.map((section, sectionIndex) => {
+            const isGenerated = Boolean(section.generatedByFieldId);
+            const canDelete = sectionIndex !== 0 && !isGenerated;
+            const questionCount = section.fields?.length || 0;
 
-          {fieldsList.map((field, idx) => (
-            <FieldRow
-              key={field.id || idx}
-              field={field}
-              index={idx}
-              updateFieldAt={updateFieldAt}
-              removeFieldAt={removeFieldAt}
-              dragIndex={dragIndex}
-              setDragIndex={setDragIndex}
-              moveField={moveField}
-              error={errors?.fieldErrors?.[idx]}
-            />
-          ))}
+            return (
+              <SectionCard key={section.id}>
+                {/* Section header */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-primary tracking-wide">
+                    SECTION {sectionIndex + 1} OF {sections.length}
+                  </span>
 
-          <div className="flex items-center gap-2 px-5 py-3 border-t border-gray-200 dark:border-[#222936]">
-            <input
-              type="text"
-              value={newFieldLabel}
-              onChange={(e) => setNewFieldLabel(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="New field label"
-              className="flex-1 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] px-3 py-2 text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
-            />
-            <select
-              value={newFieldType}
-              onChange={(e) => setNewFieldType(e.target.value)}
-              aria-label="New field type"
-              className="w-[130px] shrink-0 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] px-2.5 py-2 text-xs text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
-            >
-              {FIELD_TYPE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={handleConfirmAddField}
-              disabled={!newFieldLabel.trim()}
-              aria-label="Confirm add field"
-              className="w-8 h-8 flex items-center justify-center rounded-lg bg-primary text-white hover:bg-primary-dark transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-            >
-              <Check size={16} />
-            </button>
-          </div>
-        </div>
+                  <div className="relative flex items-center gap-1.5 text-[11px] text-muted">
+                    <span>
+                      {questionCount} {questionCount === 1 ? "question" : "questions"}
+                    </span>
 
-        <p className="mt-1 text-xs text-muted">
+                    {canDelete && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMenuSectionId(menuSectionId === section.id ? null : section.id)
+                          }
+                          aria-label="Section options"
+                          aria-haspopup="menu"
+                          aria-expanded={menuSectionId === section.id}
+                          className="p-0.5 rounded hover:text-foreground"
+                        >
+                          <MoreVertical size={14} />
+                        </button>
+
+                        {menuSectionId === section.id && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label="Close menu"
+                              onClick={() => setMenuSectionId(null)}
+                              className="fixed inset-0 z-10 cursor-default"
+                            />
+
+                            <div
+                              role="menu"
+                              className="absolute right-0 top-full mt-1 z-20 min-w-[140px] rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] py-1 shadow-lg"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMenuSectionId(null);
+                                  removeSectionAt(sectionIndex);
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                              >
+                                <Trash2 size={13} /> Delete section
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Section title + description */}
+                {isGenerated ? (
+                  <h3 className="mt-1 text-sm font-bold text-foreground">
+                    {section.title}
+                  </h3>
+                ) : (
+                  <>
+                    <input
+                      value={section.title || ""}
+                      onChange={(event) =>
+                        updateSectionAt(sectionIndex, { title: event.target.value })
+                      }
+                      placeholder="Section title"
+                      aria-label="Section title"
+                      className="mt-1 w-full bg-transparent text-sm font-bold text-foreground placeholder:text-muted/60 border-b border-transparent hover:border-gray-200 dark:hover:border-[#222936] focus:border-primary focus:outline-none py-0.5"
+                    />
+
+                
+                  </>
+                )}
+
+                {errors?.sectionErrors?.[sectionIndex] && (
+                  <p className="mt-2 text-xs text-red-500">
+                    {errors.sectionErrors[sectionIndex]}
+                  </p>
+                )}
+
+                {/* Questions table */}
+                <div className="mt-3 rounded-lg border border-gray-200 dark:border-[#222936] bg-white/60 dark:bg-[#0d1421]/60 overflow-hidden">
+                  <div className="hidden sm:flex items-center gap-2 px-3 py-2 bg-gray-50/70 dark:bg-white/[0.02] border-b border-gray-200 dark:border-[#222936]">
+                    <div className="w-[13px]" />
+
+                    <div className="flex-1 text-[10px] font-semibold text-muted uppercase">
+                      Field Label
+                    </div>
+
+                    <div className="w-[96px] text-[10px] font-semibold text-muted uppercase">
+                      Type
+                    </div>
+
+                    <div className="w-[46px] text-center text-[10px] font-semibold text-muted uppercase">
+                      Required
+                    </div>
+
+                    <div className="w-[52px]" />
+                  </div>
+
+                  {section.fields.map((field, fieldIndex) => (
+                    <FieldRow
+                      key={field.id || `${section.id}-${fieldIndex}`}
+                      field={field}
+                      sectionIndex={sectionIndex}
+                      index={fieldIndex}
+                      sections={sections}
+                      updateFieldAt={updateFieldAt}
+                      removeFieldAt={removeFieldAt}
+                      dragIndex={dragIndex}
+                      setDragIndex={setDragIndex}
+                      moveField={moveField}
+                      error={errors?.fieldErrors?.[sectionIndex]?.[fieldIndex]}
+                    />
+                  ))}
+                </div>
+
+                <div className="mt-2">
+                  <AddFieldRow sectionIndex={sectionIndex} addField={addField} />
+                </div>
+              </SectionCard>
+            );
+          })}
+
+        <p className="text-xs text-muted">
           <Lock size={11} className="inline mr-1 -mt-0.5" />
-          Full Name and Email are always collected, required, and cannot be
-          removed or renamed.
+          Full Name and Email are always collected, required, and cannot be removed or renamed.
         </p>
+      </div>
 
-      </SectionCard>
+      {/* ------------------------------------------------------------------ */}
+      {/*                         Confirmation Email                          */}
+      {/* ------------------------------------------------------------------ */}
 
-      {/* Section 4: Confirmation Email */}
       <SectionCard>
         <div className="flex items-start justify-between gap-3 mb-1">
           <h2 className="text-base font-bold text-foreground">Confirmation Email</h2>
-          {/* Only offered while the custom message is the one that will actually
-              be sent, so the preview can never show a draft that is not in
-              effect. */}
+
           {formData.sendEmailOnSubmission && (
             <button
               type="button"
               onClick={() => setPreviewOpen(true)}
               className="inline-flex items-center gap-1.5 shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-medium text-foreground border border-gray-200 dark:border-[#222936] hover:border-primary hover:text-primary transition-colors"
             >
-              <Eye size={13} /> Preview
+              <Eye size={13} />
+              Preview
             </button>
           )}
         </div>
+
         <p className="text-xs text-muted mb-5">
           Sent to the address the submitter typed into the form.
         </p>
@@ -653,49 +1041,58 @@ export default function CreateForm() {
             description={
               formData.sendEmailOnSubmission
                 ? "Your own message below is sent instead of the standard receipt."
-                : "Off — submitters get the standard \"We received your application\" receipt."
+                : 'Off — submitters get the standard "We received your application" receipt.'
             }
           />
         </div>
 
         {formData.sendEmailOnSubmission && (
           <div className="mt-4 space-y-4">
+
+            {/* Email Templates */}
             <div className="rounded-lg border border-primary/25 dark:border-primary-light/20 bg-primary/5 p-3">
               <p className="flex items-center gap-1.5 text-[11px] font-bold text-foreground uppercase tracking-wide mb-2">
                 <Sparkles size={13} className="text-primary" />
                 Start from a template
               </p>
+
               <p className="text-[11px] text-muted mb-2.5 leading-relaxed">
-                Picking a template sets the subject and the message together, using
-                this form&apos;s own fields. If you have already written something
-                it will ask before replacing it. Use{" "}
-                <span className="font-semibold text-foreground">+ insert</span> to
-                add a template to the message without touching the subject.
+                Picking a template sets the subject and the message together,
+                using this form's own fields. If you have already written
+                something it will ask before replacing it. Use{" "}
+                <span className="font-semibold text-foreground">+ insert</span>{" "}
+                to add a template without touching the subject.
               </p>
+
               <div className="flex flex-col gap-1.5">
-                {templatesForCategory(formData.type, fieldsList).map((t) => (
+                {templatesForCategory(formData.type, fieldsList).map((template) => (
                   <div
-                    key={t.id}
+                    key={template.id}
                     className="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] px-2.5 py-2"
                   >
                     <button
                       type="button"
-                      onClick={() => applyEmailTemplate(t)}
-                      title={t.description}
+                      onClick={() => applyEmailTemplate(template)}
+                      title={template.description}
                       className="flex-1 text-left group"
                     >
                       <span className="block text-xs font-semibold text-foreground group-hover:text-primary transition-colors">
-                        {t.label}
+                        {template.label}
                       </span>
+
                       <span className="block text-[11px] text-muted leading-snug">
-                        {t.description}
-                        {t.nextStep ? ` Asks them to: ${t.nextStep[0].toLowerCase()}` : ""}
+                        {template.description}
+
+                        {template.nextStep
+                          ? ` Asks them to: ${template.nextStep[0].toLowerCase()}`
+                          : ""}
                       </span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => applyEmailTemplate(t, "insert")}
-                      title="Add this template to the current message, leaving your subject and existing text alone"
+                      onClick={() => applyEmailTemplate(template, "insert")}
+                      title="Insert this template into the current message"
                       className="shrink-0 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wide text-muted border border-gray-200 dark:border-[#222936] hover:border-primary hover:text-primary transition-colors"
                     >
                       + insert
@@ -705,6 +1102,7 @@ export default function CreateForm() {
               </div>
             </div>
 
+            {/* Subject */}
             <div>
               <label
                 htmlFor="form-email-subject"
@@ -715,17 +1113,21 @@ export default function CreateForm() {
                   (optional)
                 </span>
               </label>
+
               <input
                 id="form-email-subject"
                 type="text"
-                value={formData.submissionEmailSubject}
-                onChange={(e) => updateField("submissionEmailSubject", e.target.value)}
+                value={formData.submissionEmailSubject || ""}
+                onChange={(event) =>
+                  updateField("submissionEmailSubject", event.target.value)
+                }
                 maxLength={200}
                 placeholder={`We received your submission for ${formData.title || "this form"}`}
                 className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
               />
             </div>
 
+            {/* Email Body */}
             <div>
               <label
                 htmlFor="form-email-body"
@@ -733,13 +1135,16 @@ export default function CreateForm() {
               >
                 Message <RequiredAsterisk />
               </label>
+
               <textarea
                 id="form-email-body"
                 ref={emailBodyRef}
-                value={formData.submissionEmailBody}
-                onChange={(e) => updateField("submissionEmailBody", e.target.value)}
+                value={formData.submissionEmailBody || ""}
+                onChange={(event) =>
+                  updateField("submissionEmailBody", event.target.value)
+                }
                 rows={7}
-                maxLength={5000}
+                maxLength={EMAIL_BODY_MAX}
                 placeholder={`<p>Thanks for applying to db-submissions[formTitle]. We'll be in touch soon.</p>`}
                 className={`w-full px-3 py-2.5 rounded-lg border bg-white dark:bg-[#111827] text-sm text-foreground placeholder:text-muted/60 focus:outline-none focus:ring-1 transition-colors resize-y font-mono text-[13px] leading-relaxed ${
                   errors?.submissionEmailBody
@@ -747,66 +1152,68 @@ export default function CreateForm() {
                     : "border-gray-200 dark:border-[#222936] focus:border-primary focus:ring-primary/30"
                 }`}
               />
+
               {errors?.submissionEmailBody && (
                 <p className="mt-1 text-xs text-red-500">{errors.submissionEmailBody}</p>
               )}
 
+              {/* Placeholder Tokens */}
               <div className="mt-2 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-white/[0.02] p-2.5">
                 <p className="text-[11px] font-bold text-muted uppercase tracking-wide mb-1.5">
                   Click to insert into the message
                 </p>
 
                 <p className="text-[11px] text-muted leading-relaxed mb-2.5">
-                  A chip inserts its placeholder where your cursor is. Fields marked
-                  <span className="font-semibold text-foreground"> from the account</span>{" "}
-                  come from a registered member&apos;s profile and stay as written for
-                  guests. Anything that does not resolve is sent exactly as you
-                  typed it, so a placeholder you can see is one that needs fixing.
+                  A chip inserts its placeholder where your cursor is. Fields marked{" "}
+                  <span className="font-semibold text-foreground">from the account</span>{" "}
+                  come from a registered member's profile and stay as written for
+                  guests. Anything that does not resolve is sent exactly as you typed it.
                 </p>
 
-                {/* The curated set, plus whatever this form asked. Search is
-                    applied to both, so one box covers everything. */}
                 {(() => {
                   const isAttendance = formData.type === "attendance";
+
                   const curated = QUICK_TOKENS.filter(
-                    (t) => (isAttendance || !t.attendanceOnly) &&
-                      tokenMatches(tokenQuery, t.label, t.token, t.hint)
+                    (token) =>
+                      (isAttendance || !token.attendanceOnly) &&
+                      tokenMatches(tokenQuery, token.label, token.token, token.hint)
                   );
-                  const ownFields = fieldsList.filter((f) =>
+
+                  const ownFields = fieldsList.filter((field) =>
                     tokenMatches(
                       tokenQuery,
-                      `+${f.label}`,
-                      `db-submissions[${f.label}]`,
+                      `+${field.label}`,
+                      `db-submissions[${field.label}]`,
                       "An answer from this form"
                     )
                   );
-                  const nothing =
-                    curated.length === 0 && ownFields.length === 0;
+
+                  const nothing = curated.length === 0 && ownFields.length === 0;
 
                   return (
                     <>
                       <div className="flex flex-wrap gap-1">
-                        {curated.map((t) => (
+                        {curated.map((token) => (
                           <button
-                            key={t.token}
+                            key={token.token}
                             type="button"
-                            onClick={() => insertAtCursor(t.token)}
-                            title={`${t.hint} — inserts ${t.token}`}
+                            onClick={() => insertAtCursor(token.token)}
+                            title={`${token.hint} — inserts ${token.token}`}
                             className="px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition-colors font-mono text-[11px]"
                           >
-                            {t.label}
+                            {token.label}
                           </button>
                         ))}
 
-                        {ownFields.map((f) => (
+                        {ownFields.map((field) => (
                           <button
-                            key={f.id || f.label}
+                            key={field.id || field.label}
                             type="button"
-                            onClick={() => insertAtCursor(`db-submissions[${f.label}]`)}
-                            title={`An answer from this form — inserts db-submissions[${f.label}]`}
+                            onClick={() => insertAtCursor(`db-submissions[${field.label}]`)}
+                            title={`An answer from this form — inserts db-submissions[${field.label}]`}
                             className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors font-mono text-[11px]"
                           >
-                            +{f.label}
+                            +{field.label}
                           </button>
                         ))}
                       </div>
@@ -821,11 +1228,12 @@ export default function CreateForm() {
                         <input
                           type="text"
                           value={tokenQuery}
-                          onChange={(e) => setTokenQuery(e.target.value)}
+                          onChange={(event) => setTokenQuery(event.target.value)}
                           placeholder="+field name"
                           aria-label="Search placeholders by name"
                           className="flex-1 px-2 py-1.5 rounded border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-[12px] font-mono text-foreground placeholder:text-muted/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-colors"
                         />
+
                         {tokenQuery && (
                           <button
                             type="button"
@@ -840,7 +1248,7 @@ export default function CreateForm() {
                       <p className="text-[11px] text-muted/70 mt-1.5">
                         {ownFields.length === 0
                           ? "Fields from this form appear here once you add them."
-                          : `+green chips are answers from this form.`}
+                          : "+green chips are answers from this form."}
                       </p>
                     </>
                   );
@@ -848,12 +1256,16 @@ export default function CreateForm() {
               </div>
 
               <p className="mt-1 text-[11px] text-muted/70 text-right">
-                {formData.submissionEmailBody.length}/5000
+                {(formData.submissionEmailBody || "").length}/5000
               </p>
             </div>
           </div>
         )}
       </SectionCard>
+
+      {/* ------------------------------------------------------------------ */}
+      {/*                                Errors                               */}
+      {/* ------------------------------------------------------------------ */}
 
       {(errors?.general || errors?.fields) && (
         <div
@@ -861,13 +1273,14 @@ export default function CreateForm() {
           className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/40 px-4 py-3"
         >
           {errors.fields && (
-            <p className="text-sm text-red-600 dark:text-red-400">
-              {errors.fields}
-            </p>
+            <p className="text-sm text-red-600 dark:text-red-400">{errors.fields}</p>
           )}
+
           {errors.general && (
             <p
-              className={`text-sm text-red-600 dark:text-red-400 ${errors.fields ? "mt-1" : ""}`}
+              className={`text-sm text-red-600 dark:text-red-400 ${
+                errors.fields ? "mt-1" : ""
+              }`}
             >
               {errors.general}
             </p>
@@ -875,7 +1288,10 @@ export default function CreateForm() {
         </div>
       )}
 
-      {/* Footer Actions */}
+      {/* ------------------------------------------------------------------ */}
+      {/*                            Footer Actions                           */}
+      {/* ------------------------------------------------------------------ */}
+
       <div className="flex items-center justify-end gap-3">
         <button
           type="button"
@@ -884,6 +1300,7 @@ export default function CreateForm() {
         >
           Cancel
         </button>
+
         <button
           type="button"
           onClick={handleSubmit}
@@ -891,13 +1308,15 @@ export default function CreateForm() {
           className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary-dark transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {isSubmitting && <Loader2 size={16} className="animate-spin" />}
+
           {isSubmitting ? "Creating..." : "Create Form"}
         </button>
       </div>
 
-      {/* Confirm before a template overwrites anything already written. An
-          in-app popup rather than window.confirm so it matches the rest of the
-          builder. */}
+      {/* ------------------------------------------------------------------ */}
+      {/*                        Template Confirmation                        */}
+      {/* ------------------------------------------------------------------ */}
+
       <Modal
         open={Boolean(pendingTemplate)}
         onClose={() => setPendingTemplate(null)}
@@ -909,14 +1328,16 @@ export default function CreateForm() {
               <span className="font-semibold text-foreground">
                 {pendingTemplate.template.label}
               </span>{" "}
-              sets both the subject and the message, so anything you have written
-              will be replaced.
+              sets both the subject and the message, so anything you have
+              written will be replaced.
             </p>
+
             <p className="text-sm text-muted leading-relaxed mt-2">
               To keep your text and add this on top instead, cancel and use{" "}
               <span className="font-semibold text-foreground">+ insert</span> on
-              the template, which only adds the body where your cursor is.
+              the template.
             </p>
+
             <div className="flex justify-end gap-2 mt-5">
               <button
                 type="button"
@@ -925,6 +1346,7 @@ export default function CreateForm() {
               >
                 Keep my text
               </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -940,6 +1362,7 @@ export default function CreateForm() {
         )}
       </Modal>
 
+      {/* Email Preview */}
       <EmailPreviewModal
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
