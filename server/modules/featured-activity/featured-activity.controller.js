@@ -3,11 +3,8 @@ const { catchAsync, AppError } = require('../../middleware/errorsMiddleware.js')
 const Activity = require('../../models/ActivityModel.js');
 const FeaturedActivities = require('../../models/FeaturedActivitiesModel.js');
 const Form = require('../../models/FormModel.js');
-const Submission = require('../../models/SubmissionModel.js');
 const cloudinary = require('../../config/cloudinary.js');
 const sanitizeHtml = require('sanitize-html');
-const { deriveFieldIds, describeFieldIdProblems } = require('../../utils/fieldId');
-const { assertIdentityFields } = require('../../utils/fieldIdentity');
 const { VIEW_ROLES } = require('../../constants/roles');
 
 /**

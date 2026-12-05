@@ -1,15 +1,7 @@
 const User = require("../../models/UserModel");
 const Submission = require("../../models/SubmissionModel");
 const PendingRequest = require("../../models/PendingRequest");
-const { readSettings } = require("../settings/settings.controller");
-const mongoose = require("mongoose");
-const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
-const ExcelJS = require("exceljs");
-const {
-  sendOTPEmail,
-  resetPasswordEmailToken,
-} = require("../../utils/sendEmail.js");
 const { catchAsync, AppError } = require("../../middleware/errorsMiddleware.js");
 const { ASSIGNABLE_ROLES } = require("../../constants/roles");
 
@@ -341,27 +333,6 @@ const deleteMember = catchAsync(async (req, res, next) => {
     status: "success",
     message: "Member deleted successfully",
     deletedId: member._id,
-  });
-});
-
-const getEventsForMember = catchAsync(async (req, res, next) => {
-  const userId = req.params.id;
-  const user = await User.findById(userId);
-  if (!user) {
-    return next(new AppError("User not found", 400));
-  }
-  const submissions = await Submission.find({
-    registrantEmail: user.email,
-  }).populate({
-    path: "formId",
-    populate: { path: "activityID", model: "Activity" },
-  });
-  if (!submissions || submissions.length === 0) {
-    return next(new AppError("No events found for this member", 400));
-  }
-  res.status(200).json({
-    status: "success",
-    data: submissions,
   });
 });
 

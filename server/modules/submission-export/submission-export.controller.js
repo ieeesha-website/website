@@ -1,24 +1,9 @@
 const Submission = require('../../models/SubmissionModel');
 const Form = require('../../models/FormModel');
-const User = require('../../models/UserModel');
-const QRCode = require('qrcode');
 const ExcelJS = require('exceljs');
-const { sendSubmissionReceivedEmail, sendCustomSubmissionEmail } = require('../../utils/sendEmail');
-const { nanoid } = require('nanoid');
-const { catchAsync, AppError } = require('../../middleware/errorsMiddleware');
-const uploadToCloudinary = require('../../utils/uploadToCloudinary');
-const validator = require('validator');
+const { catchAsync } = require('../../middleware/errorsMiddleware');
 
-// Answers are keyed by `field.id`, which FormModel derives from the field label,
-// so the id cannot be assumed. The lookup lives in utils/fieldIdentity.js.
-const {
-  EMAIL_KEY_RE,
-  NAME_KEY_RE,
-  isEmailField,
-  isNameField,
-  findEmailField,
-  findNameField,
-} = require('../../utils/fieldIdentity');
+// Rebuilds display values for dynamic fields, including "Other" answers.
 const { composeAnswerValue } = require('../../utils/otherOption');
 
 // @desc    Export Responses to Excel (Print Feature)

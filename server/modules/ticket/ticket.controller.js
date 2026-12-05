@@ -1,36 +1,12 @@
 const Submission = require('../../models/SubmissionModel');
 const Form = require('../../models/FormModel');
 const User = require('../../models/UserModel');
-const QRCode = require('qrcode');
-const ExcelJS = require('exceljs');
-const { sendSubmissionReceivedEmail, sendCustomSubmissionEmail } = require('../../utils/sendEmail');
-const { nanoid } = require('nanoid');
 const { catchAsync, AppError } = require('../../middleware/errorsMiddleware');
-const uploadToCloudinary = require('../../utils/uploadToCloudinary');
-const validator = require('validator');
 
-// Answers are keyed by `field.id`, which FormModel derives from the field label,
-// so the id cannot be assumed. The lookup lives in utils/fieldIdentity.js.
-const {
-  EMAIL_KEY_RE,
-  NAME_KEY_RE,
-  isEmailField,
-  isNameField,
-  findEmailField,
-  findNameField,
-} = require('../../utils/fieldIdentity');
-const { composeAnswerValue } = require('../../utils/otherOption');
+// Name-field detection uses the shared field identity helpers.
+const { NAME_KEY_RE, findNameField } = require('../../utils/fieldIdentity');
 
-// ==========================================
-// 1. STUDENT ACTIONS
-// ==========================================
-
-// @desc    Submit a form & Get Ticket
-// @route   POST /api/submissions
-// @access  Public — anyone can submit; only forms with `requiresLogin` need an account
-// ==========================================
-// 2. ADMIN / XCOM ACTIONS
-// ==========================================
+// Ticket scanning and attendance management.
 
 // @desc    Scan QR Code (Gatekeeper)
 // @route   POST /api/submissions/scan

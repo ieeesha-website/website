@@ -47,14 +47,20 @@ server/
 ├── config/
 │   ├── db.js                 # MongoDB connection (Mongoose)
 │   └── cloudinary.js         # Cloudinary SDK configuration
-├── modules/                  # One folder per domain: controller + routes
-│   ├── user/                 # user.controller.js, user.routes.js — Auth, registration, profiles, member management, exports
-│   ├── activity/             # Activities CRUD + featured activities
+├── modules/                  # Domain modules: each owns its controller and routes
+│   ├── auth/                 # Authentication: register, login, OTP, password flows
+│   ├── user/                 # User profile and member event history
+│   ├── member/               # Internal users and member management
+│   ├── member-export/        # User/member Excel exports
+│   ├── activity/             # Activities CRUD
+│   ├── featured-activity/    # Featured activities management and listing
 │   ├── form/                 # Dynamic form builder CRUD
-│   ├── submission/           # Form submissions, QR scan, Excel export
+│   ├── submission/           # Form submission creation and retrieval
+│   ├── ticket/               # QR ticket scanning and attendance updates
+│   ├── submission-export/    # Form submission Excel export
 │   ├── committee-request/    # Committee join workflow
 │   ├── crew/                 # Crew directory CRUD
-│   ├── season/               # Seasons (Counselor + Excom + Board) and which one is published
+│   ├── season/               # Seasons (Counselor + Excom + Board) and published season
 │   ├── email/                # Bulk email campaigns + logs
 │   ├── settings/             # Site settings (registration / committee applications)
 │   ├── backup/               # Database backup / restore (mounted at /api/admin)
@@ -82,6 +88,12 @@ server/
 └── view/
     └── emails_Templates/     # HTML email templates
 ```
+
+All authentication, profile, member-management and member-export routers are
+mounted under the existing `/api/users` base path to preserve the frontend API
+contract. Activity-specific routes are mounted before the generic activity
+`/:id` route, and ticket/export routes are mounted before the generic
+submission `/:userid/:formid` route to prevent route shadowing.
 
 ## 1.4 Environment Variables
 
