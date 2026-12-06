@@ -15,6 +15,7 @@ const ticketRouter = require("../modules/ticket/ticket.routes");
 const submissionExportRouter = require("../modules/submission-export/submission-export.routes");
 const committeeRequestRouter = require("../modules/committee-request/committee-request.routes");
 const settingsRouter = require("../modules/settings/settings.routes");
+const postRouter = require("../modules/post/post.routes");
 
 const routersHandler = (app) => {
   app.get("/", (req, res) => res.json({ message: "Welcome to the API" }));

@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
-const Post = require("../models/PostModel");
-const cloudinary = require("../config/cloudinary");
-const { AppError, catchAsync } = require("../middleware/errorsMiddleware");
+const Post = require("../../models/PostModel");
+const cloudinary = require("../../config/cloudinary");
+const { AppError, catchAsync } = require("../../middleware/errorsMiddleware");
 
 const MAX_IMAGES = 10;
 

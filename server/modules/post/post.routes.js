@@ -5,10 +5,10 @@ const {
   getPostById,
   updatePost,
   deletePost,
-} = require("../controllers/postController");
-const { protect, authorize } = require("../middleware/authMiddleware");
-const { WRITE_ROLES } = require("../constants/roles");
-const upload = require("../middleware/uploadMiddleware");
+} = require("./post.controller");
+const { protect, authorize } = require("../../middleware/authMiddleware");
+const { WRITE_ROLES } = require("../../constants/roles");
+const upload = require("../../middleware/uploadMiddleware");
 
 const postRouter = express.Router();
 
