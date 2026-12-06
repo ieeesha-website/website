@@ -869,8 +869,6 @@ export default function CreateForm() {
               onChange={(event) => updateField("type", event.target.value)}
               className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] text-sm text-foreground focus:outline-none focus:border-primary"
             >
-              <option value="">Select form type</option>
-
               {FORM_TYPE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
