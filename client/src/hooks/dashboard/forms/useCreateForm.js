@@ -51,12 +51,14 @@ const createSectionId = (title, existingIds = []) => {
 const normalizeOption = (option) =>
   String(option || "").trim().toLowerCase();
 
+const isRoutingType = (type) => type === "Dropdown";
+
 const createInitialSections = () => [
   {
     id: "about-you",
     title: "About you",
     description: "",
-    nextSection: "",
+    nextSection: SUBMIT_DESTINATION,
     fields: buildDefaultFields(),
   },
 ];
@@ -78,10 +80,21 @@ function sanitizeSectionNavigation(sections) {
 
   return sections.map((section, sectionIndex) => ({
     ...section,
-    nextSection: isValidForwardTarget(section.nextSection, sectionIndex)
-      ? section.nextSection
-      : "",
+    nextSection:
+      section.nextSection === ""
+        ? ""
+        : isValidForwardTarget(section.nextSection, sectionIndex)
+          ? section.nextSection
+          : SUBMIT_DESTINATION,
     fields: (section.fields || []).map((field) => {
+      if (!isRoutingType(field.type)) {
+        return {
+          ...field,
+          conditionalLogicEnabled: false,
+          routes: [],
+        };
+      }
+
       if (!Array.isArray(field.routes) || field.routes.length === 0) {
         return field;
       }
@@ -148,7 +161,7 @@ export function useCreateForm() {
           ),
           title,
           description: "",
-          nextSection: "",
+          nextSection: SUBMIT_DESTINATION,
           fields: [],
         },
       ];
@@ -197,7 +210,7 @@ export function useCreateForm() {
         id: newId,
         title: copyTitle,
         description: source.description || "",
-        nextSection: "",
+        nextSection: SUBMIT_DESTINATION,
         fields: copiedFields,
       });
 
@@ -262,10 +275,13 @@ export function useCreateForm() {
           newField.options = newField.options?.length
             ? [...newField.options]
             : ["Option 1"];
-          newField.conditionalLogicEnabled = Boolean(
-            field.conditionalLogicEnabled
-          );
-          newField.routes = Array.isArray(field.routes) ? field.routes : [];
+          newField.conditionalLogicEnabled =
+            isRoutingType(newField.type) &&
+            Boolean(field.conditionalLogicEnabled);
+          newField.routes =
+            isRoutingType(newField.type) && Array.isArray(field.routes)
+              ? field.routes
+              : [];
         } else {
           newField.options = undefined;
           newField.conditionalLogicEnabled = false;
@@ -315,24 +331,24 @@ export function useCreateForm() {
           next.routes = [];
         } else if (entersOptionsType(current.type, next.type)) {
           next.options = next.options?.length ? next.options : ["Option 1"];
-          next.conditionalLogicEnabled = Boolean(
-            patch.conditionalLogicEnabled
-          );
+          next.conditionalLogicEnabled =
+            isRoutingType(next.type) && Boolean(patch.conditionalLogicEnabled);
           next.routes = [];
         } else {
           next.options = Array.isArray(next.options)
             ? next.options
             : ["Option 1"];
-          if (patch.conditionalLogicEnabled === false) {
+          if (!isRoutingType(next.type) || patch.conditionalLogicEnabled === false) {
+            next.conditionalLogicEnabled = false;
             next.routes = [];
           } else {
             next.routes = Array.isArray(next.routes) ? next.routes : [];
           }
         }
 
-        // Only one field per section may control section-based navigation.
+        // Only one Dropdown field per section may control section-based navigation.
         const enablingRouting =
-          patch.conditionalLogicEnabled === true && isOptionsType(next.type);
+          patch.conditionalLogicEnabled === true && isRoutingType(next.type);
 
         const updatedFields = section.fields.map((item, idx) => {
           if (idx === fieldIndex) return next;
@@ -454,10 +470,12 @@ export function useCreateForm() {
     }
 
     const sectionIds = new Set();
-    const fieldIds = new Map();
 
     sections.forEach((section, sectionIndex) => {
       const sectionProblems = [];
+      // Duplicate question labels are allowed across different sections,
+      // but must stay unique within the same section.
+      const sectionFieldIds = new Map();
 
       if (!String(section.title || "").trim()) {
         sectionProblems.push("Section title is required");
@@ -523,18 +541,15 @@ export function useCreateForm() {
           return;
         }
 
-        if (fieldIds.has(generatedId)) {
+        if (sectionFieldIds.has(generatedId)) {
           fieldErrors[sectionIndex][fieldIndex] =
-            "Duplicates an earlier field label";
+            "Duplicates an earlier field label in this section";
 
-          const previous = fieldIds.get(generatedId);
-          fieldErrors[previous.sectionIndex][previous.fieldIndex] =
-            "This field label is duplicated";
+          const previousFieldIndex = sectionFieldIds.get(generatedId);
+          fieldErrors[sectionIndex][previousFieldIndex] =
+            "This field label is duplicated in this section";
         } else {
-          fieldIds.set(generatedId, {
-            sectionIndex,
-            fieldIndex,
-          });
+          sectionFieldIds.set(generatedId, fieldIndex);
         }
 
         const trimmedOptions = isOptionsType(field.type)
@@ -563,9 +578,9 @@ export function useCreateForm() {
         if (activeRoutes.length > 0) {
           routingFieldCount++;
 
-          if (!isOptionsType(field.type)) {
+          if (!isRoutingType(field.type)) {
             fieldErrors[sectionIndex][fieldIndex] =
-              "Only Dropdown and Checkbox fields can have routes";
+              "Only Dropdown fields can have routes";
           }
 
           const trimmedOptionSet = new Set(trimmedOptions);
@@ -669,7 +684,11 @@ export function useCreateForm() {
 
               fieldPayload.options = trimmedOptions;
 
-              if (field.conditionalLogicEnabled && field.routes?.length) {
+              if (
+                isRoutingType(field.type) &&
+                field.conditionalLogicEnabled &&
+                field.routes?.length
+              ) {
                 const optionSet = new Set(trimmedOptions);
                 const seen = new Set();
 

@@ -74,6 +74,7 @@ const tokenMatches = (query, label, token, hint) => {
 };
 
 const isChoiceType = (type) => type === "Dropdown" || type === "Checkbox";
+const isRoutingType = (type) => type === "Dropdown";
 
 const normalize = (value) => String(value || "").trim().toLowerCase();
 
@@ -103,8 +104,9 @@ function FieldRow({
   error,
 }) {
   const isChoice = isChoiceType(field.type);
+  const canRoute = isRoutingType(field.type);
   const locked = isIdentityField(field);
-  const routingOn = isChoice && Boolean(field.conditionalLogicEnabled);
+  const routingOn = canRoute && Boolean(field.conditionalLogicEnabled);
   const expanded = isChoice && (isExpanded || routingOn || Boolean(error));
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -181,11 +183,13 @@ function FieldRow({
       return;
     }
     const existing = field.options?.length ? field.options : ["Option 1"];
+    const nextCanRoute = isRoutingType(type);
     update({
       type,
       options: existing,
-      routes: field.routes || [],
-      conditionalLogicEnabled: Boolean(field.conditionalLogicEnabled),
+      routes: nextCanRoute ? field.routes || [] : [],
+      conditionalLogicEnabled:
+        nextCanRoute && Boolean(field.conditionalLogicEnabled),
     });
     if (!isExpanded) {
       onToggleExpand(field.id, true);
@@ -298,42 +302,20 @@ function FieldRow({
           />
         </div>
 
-        {/* Col 4: Required state (Switch when expanded choice row, Pill badge otherwise) */}
+        {/* Col 4: Required state (Yes / No pill button for all rows) */}
         <div className="w-[48px] shrink-0 flex items-center justify-center">
-          {expanded ? (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(field.required)}
-              aria-label="Required question"
-              title={field.required ? "Required" : "Optional"}
-              onClick={() => update({ required: !field.required })}
-              className={`relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#0096ff]/40 ${
-                field.required
-                  ? "bg-[#0096ff]"
-                  : "bg-gray-300 dark:bg-[#2a3346]"
-              }`}
-            >
-              <span
-                className={`inline-block h-[16px] w-[16px] transform rounded-full bg-white shadow-sm transition-transform ${
-                  field.required ? "translate-x-[19px]" : "translate-x-[3px]"
-                }`}
-              />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => !locked && update({ required: !field.required })}
-              disabled={locked}
-              className={`inline-flex items-center justify-center h-[23px] px-2.5 rounded-[12px] border text-[10px] font-medium leading-none transition-colors ${
-                field.required
-                  ? "bg-emerald-500/15 dark:bg-[#17322e] border-emerald-500/30 dark:border-[#1c3b33] text-emerald-600 dark:text-[#35ce93]"
-                  : "bg-gray-100 dark:bg-[#202634] border-gray-200 dark:border-[#2a3346] text-gray-500 dark:text-[#8a93a6]"
-              } ${locked ? "cursor-default" : "cursor-pointer hover:opacity-85"}`}
-            >
-              {field.required ? "Yes" : "No"}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => !locked && update({ required: !field.required })}
+            disabled={locked}
+            className={`inline-flex items-center justify-center h-[23px] px-2.5 rounded-[12px] border text-[10px] font-medium leading-none transition-colors ${
+              field.required
+                ? "bg-emerald-500/15 dark:bg-[#17322e] border-emerald-500/30 dark:border-[#1c3b33] text-emerald-600 dark:text-[#35ce93]"
+                : "bg-gray-100 dark:bg-[#202634] border-gray-200 dark:border-[#2a3346] text-gray-500 dark:text-[#8a93a6]"
+            } ${locked ? "cursor-default" : "cursor-pointer hover:opacity-85"}`}
+          >
+            {field.required ? "Yes" : "No"}
+          </button>
         </div>
 
         {/* Col 5: Action column (Lock / More options menu for choice types / Trash) */}
@@ -371,18 +353,20 @@ function FieldRow({
                     role="menu"
                     className="absolute right-0 top-full mt-1.5 z-30 w-[235px] rounded-[7px] border border-gray-200 dark:border-[#222938] bg-white dark:bg-[#191f2d] p-1.5 shadow-xl"
                   >
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={routingOn}
-                      onClick={handleToggleRouting}
-                      className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
-                    >
-                      <span className="w-3.5 shrink-0 text-[#0096ff]">
-                        {routingOn ? <Check size={12} /> : null}
-                      </span>
-                      <span>Go to section based on answer</span>
-                    </button>
+                    {canRoute && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={routingOn}
+                        onClick={handleToggleRouting}
+                        className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                      >
+                        <span className="w-3.5 shrink-0 text-[#0096ff]">
+                          {routingOn ? <Check size={12} /> : null}
+                        </span>
+                        <span>Go to section based on answer</span>
+                      </button>
+                    )}
 
                     {!routingOn && (
                       <button
@@ -1021,7 +1005,7 @@ export default function CreateForm() {
             .filter(({ idx }) => idx > sectionIndex);
 
           const activeRoutingField = (section.fields || []).find(
-            (f) => isChoiceType(f.type) && Boolean(f.conditionalLogicEnabled)
+            (f) => isRoutingType(f.type) && Boolean(f.conditionalLogicEnabled)
           );
 
           return (
