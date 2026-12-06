@@ -67,7 +67,7 @@ const fieldSchema = new mongoose.Schema({
     validate: {
       validator: function(routes) {
         if (!routes || routes.length === 0) return true;
-        if (!['Dropdown', 'Checkbox'].includes(this.type)) return false;
+        if (this.type !== 'Dropdown') return false;
 
         const options = this.options || [];
         const seen = new Set();
@@ -85,7 +85,7 @@ const fieldSchema = new mongoose.Schema({
           return true;
         });
       },
-      message: 'Routes must reference unique existing options on a choice field'
+      message: 'Routes must reference unique existing options on a Dropdown field'
     }
   }
 });
@@ -231,14 +231,29 @@ formSchema.pre('validate', function() {
 
   const sections = this.sections || [];
   const resolvedIds = resolveSectionIds(sections);
+  const usedFieldIds = new Set();
 
   sections.forEach((section, index) => {
     section.id = resolvedIds[index];
 
     section.fields.forEach(field => {
       if (!field.id && field.label) {
-        field.id = slugifyFieldLabel(field.label);
+        const baseId = slugifyFieldLabel(field.label);
+        if (baseId) {
+          let candidate = baseId;
+          if (usedFieldIds.has(candidate)) {
+            const prefix = `${section.id}_`.slice(0, 64);
+            const scoped = `${prefix}${baseId.slice(0, Math.max(1, 120 - prefix.length))}`;
+            candidate = scoped;
+            let counter = 2;
+            while (usedFieldIds.has(candidate)) {
+              candidate = `${scoped}_${counter++}`.slice(0, 128);
+            }
+          }
+          field.id = candidate;
+        }
       }
+      if (field.id) usedFieldIds.add(field.id);
     });
   });
 

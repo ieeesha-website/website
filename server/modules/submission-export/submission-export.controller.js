@@ -6,7 +6,7 @@ const { catchAsync, AppError } = require('../../middleware/errorsMiddleware');
 
 // Rebuilds display values for dynamic fields, including "Other" answers.
 const { composeAnswerValue } = require('../../utils/otherOption');
-const { getFormFields } = require('../../utils/fieldIdentity');
+const { getFormFields, getFormSections } = require('../../utils/fieldIdentity');
 
 // @desc    Export Responses to Excel (Print Feature)
 // @route   GET /api/submissions/export?formId=...
@@ -85,12 +85,32 @@ const exportSubmissionsToExcel = catchAsync(async (req, res) => {
       { header: 'Year of Study', key: 'userYearOfStudy', width: 12 },
     ];
 
-    // Add columns dynamically based on Form questions (supports both sections and legacy flat fields)
-    const answerColumns = fields.map(field => ({
-      header: field.label || 'Question',
-      key: field.id,
-      width: 30,
-    }));
+    // Add columns dynamically based on Form questions (supports both sections and legacy flat fields).
+    // When multiple sections reuse the same question label, disambiguate the header with the section title.
+    const formSections = getFormSections(form);
+    const labelCounts = new Map();
+    for (const field of fields) {
+      const key = String(field.label || 'Question').trim().toLowerCase();
+      labelCounts.set(key, (labelCounts.get(key) || 0) + 1);
+    }
+
+    const answerColumns = [];
+    for (const section of formSections) {
+      for (const field of section.fields || []) {
+        const baseLabel = field.label || 'Question';
+        const isRepeated =
+          (labelCounts.get(baseLabel.trim().toLowerCase()) || 0) > 1;
+        const header =
+          isRepeated && section.title
+            ? `${baseLabel} (${section.title})`
+            : baseLabel;
+        answerColumns.push({
+          header,
+          key: field.id,
+          width: 30,
+        });
+      }
+    }
 
     const columns = [...userInfoColumns, ...answerColumns];
     worksheet.columns = columns.map(col => ({ key: col.key, width: col.width }));

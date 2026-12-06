@@ -175,46 +175,59 @@ function resolveFormSections({
     }
   }
 
-  const allFields = resolved.flatMap(section => section.fields);
-  const { ids, emptyLabels, duplicates } = deriveFieldIds(allFields);
-
-  if (emptyLabels.length || duplicates.length) {
-    throw new AppError(
-        describeFieldIdProblems({ emptyLabels, duplicates }),
-        400,
-        'INVALID_FIELD_IDS'
-    );
-  }
-
-  let fieldIndex = 0;
-  for (const section of resolved) {
-    for (const field of section.fields) {
-      field.id = ids[fieldIndex++];
-    }
-  }
-
   const sectionIds = resolveSectionIds(resolved);
   resolved.forEach((section, index) => {
     section.id = sectionIds[index];
   });
 
-  const seenIds = new Set();
-  for (const field of allFields) {
-    if (RESERVED_FIELD_IDS.has(field.id)) {
-      throw new AppError(
-          `Field label "${field.label}" produces a reserved field ID`,
-          400,
-          'INVALID_FIELD_IDS'
-      );
+  // Labels must be unique within the same section, while different sections
+  // may reuse the same question label (e.g. "University" in Student and
+  // Graduate branches). Each field still gets a globally unique `id` so
+  // answers and export columns never collide.
+  const usedIds = new Set();
+  const makeUniqueFieldId = (baseId, sectionId) => {
+    if (!usedIds.has(baseId) && !RESERVED_FIELD_IDS.has(baseId)) {
+      usedIds.add(baseId);
+      return baseId;
     }
-    if (seenIds.has(field.id)) {
-      throw new AppError(
-          `Multiple fields use the ID "${field.id}"`,
-          400,
-          'INVALID_FIELD_IDS'
-      );
+
+    const prefix = `${sectionId}_`.slice(0, 64);
+    const maxBase = Math.max(1, 120 - prefix.length);
+    const scopedBase = `${prefix}${baseId.slice(0, maxBase)}`;
+
+    let candidate = scopedBase;
+    let counter = 2;
+    while (usedIds.has(candidate) || RESERVED_FIELD_IDS.has(candidate)) {
+      candidate = `${scopedBase}_${counter++}`.slice(0, 128);
     }
-    seenIds.add(field.id);
+
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  for (const section of resolved) {
+    const { ids, emptyLabels, duplicates } = deriveFieldIds(section.fields);
+
+    if (emptyLabels.length || duplicates.length) {
+      const detail = describeFieldIdProblems({ emptyLabels, duplicates });
+      const message =
+        resolved.length > 1
+          ? `Section "${section.title}": ${detail}`
+          : detail;
+      throw new AppError(message, 400, 'INVALID_FIELD_IDS');
+    }
+
+    section.fields.forEach((field, index) => {
+      const baseId = ids[index];
+      if (RESERVED_FIELD_IDS.has(baseId)) {
+        throw new AppError(
+            `Field label "${field.label}" produces a reserved field ID`,
+            400,
+            'INVALID_FIELD_IDS'
+        );
+      }
+      field.id = makeUniqueFieldId(baseId, section.id);
+    });
   }
 
   assertValidSectionFlow(resolved, AppError);

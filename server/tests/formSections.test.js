@@ -26,7 +26,7 @@ test('flat fields remain compatible and receive a registration section', () => {
   );
 });
 
-test('Dropdown and Checkbox routes navigate to their configured sections', () => {
+test('Dropdown routes navigate to configured sections and Checkbox routes are rejected', () => {
   const sections = resolveFormSections({
     sections: [
       {
@@ -60,7 +60,7 @@ test('Dropdown and Checkbox routes navigate to their configured sections', () =>
       getNextSectionIndex(sections, 0, { path: 'Jump' }),
       2
   );
-  const checkboxSections = resolveFormSections({
+  assert.throws(() => resolveFormSections({
     sections: [
       {
         id: 'first',
@@ -74,21 +74,12 @@ test('Dropdown and Checkbox routes navigate to their configured sections', () =>
         }]
       },
       {
-        id: 'middle',
-        title: 'Middle',
-        fields: [{ label: 'Middle answer', type: 'TextInput' }]
-      },
-      {
         id: 'last',
         title: 'Last',
         fields: [{ label: 'Last answer', type: 'TextInput' }]
       }
     ]
-  }, AppError);
-  assert.equal(
-      getNextSectionIndex(checkboxSections, 0, { topics: ['A', 'B'] }),
-      2
-  );
+  }, AppError), /only Dropdown fields can have routes/);
   assert.throws(() => resolveFormSections({
     sections: [
       {
@@ -103,6 +94,69 @@ test('Dropdown and Checkbox routes navigate to their configured sections', () =>
       }
     ]
   }, AppError), /does not exist/);
+});
+
+test('duplicate question labels are allowed across different sections but rejected in the same section', () => {
+  const sections = resolveFormSections({
+    sections: [
+      {
+        id: 'about-you',
+        title: 'About you',
+        fields: [
+          ...requiredIdentity,
+          {
+            label: 'Role',
+            type: 'Dropdown',
+            required: true,
+            options: ['Student', 'Graduate'],
+            routes: [
+              { option: 'Student', goToSection: 'student' },
+              { option: 'Graduate', goToSection: 'graduate' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'student',
+        title: 'Student',
+        nextSection: '__submit__',
+        fields: [{ label: 'University', type: 'TextInput', required: true }]
+      },
+      {
+        id: 'graduate',
+        title: 'Graduate',
+        nextSection: '__submit__',
+        fields: [{ label: 'University', type: 'TextInput', required: true }]
+      }
+    ]
+  }, AppError);
+
+  assert.equal(sections[1].fields[0].id, 'university');
+  assert.equal(sections[2].fields[0].id, 'graduate_university');
+
+  const gradResult = validateSubmissionAnswers({ sections }, {
+    full_name: 'Ada Lovelace',
+    email: 'ada@example.com',
+    role: 'Graduate',
+    graduate_university: 'Cairo University'
+  });
+  assert.deepEqual(gradResult.errors, []);
+  assert.deepEqual(gradResult.visitedSectionIds, ['about-you', 'graduate']);
+  assert.equal(gradResult.answers.graduate_university, 'Cairo University');
+
+  assert.throws(() => resolveFormSections({
+    sections: [
+      {
+        id: 'dup-section',
+        title: 'Duplicates',
+        fields: [
+          ...requiredIdentity,
+          { label: 'University', type: 'TextInput', required: true },
+          { label: 'University', type: 'TextInput', required: false }
+        ]
+      }
+    ]
+  }, AppError), /both become the id "university"/);
 });
 
 test('submission validates only visited sections and discards skipped answers', () => {

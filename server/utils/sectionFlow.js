@@ -2,7 +2,7 @@ const { slugifyFieldLabel } = require('./fieldId');
 
 const SUBMIT = '__submit__';
 const SECTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const CHOICE_TYPES = ['Dropdown', 'Checkbox'];
+const ROUTING_FIELD_TYPES = ['Dropdown'];
 
 const asList = (value) => Array.isArray(value) ? value : [];
 
@@ -115,9 +115,9 @@ function validateSectionFlow(sections) {
 
             const fieldLabel = `${label}, field "${field?.label || field?.id}"`;
 
-            if (!CHOICE_TYPES.includes(field.type)) {
+            if (!ROUTING_FIELD_TYPES.includes(field.type)) {
                 problems.push(
-                    `${fieldLabel}: only Dropdown and Checkbox fields can have routes.`
+                    `${fieldLabel}: only Dropdown fields can have routes.`
                 );
                 return;
             }
