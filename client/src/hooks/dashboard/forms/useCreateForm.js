@@ -1,11 +1,21 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../../utils/api";
 import { useAuth } from "../../../context/AuthContext";
 import { canWrite } from "../../../utils/roleAccess";
-import { ALLOWED_TYPES, isOptionsType, entersOptionsType, withOtherOption } from "../../../data/fieldTypes";
+import {
+  ALLOWED_TYPES,
+  isOptionsType,
+  entersOptionsType,
+} from "../../../data/fieldTypes";
 import { slugifyFieldLabel } from "../../../utils/fieldId";
-import { buildDefaultFields, isIdentityField } from "../../../utils/formIdentity";
+import {
+  buildDefaultFields,
+  isIdentityField,
+} from "../../../utils/formIdentity";
+
+export const SUBMIT_DESTINATION = "__submit__";
+const SECTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const INITIAL_FORM_DATA = {
   title: "",
@@ -20,107 +30,416 @@ const INITIAL_FORM_DATA = {
   submissionEmailBody: "",
 };
 
-const hasOptions = isOptionsType;
+/* -------------------------------------------------------------------------- */
+/*                              Helper Functions                              */
+/* -------------------------------------------------------------------------- */
+
+const createSectionId = (title, existingIds = []) => {
+  const base = (slugifyFieldLabel(title) || "section").slice(0, 48);
+  const used = new Set(existingIds);
+
+  let candidate = base;
+  let counter = 2;
+
+  while (used.has(candidate) || candidate === SUBMIT_DESTINATION) {
+    candidate = `${base}_${counter++}`;
+  }
+
+  return candidate;
+};
+
+const normalizeOption = (option) =>
+  String(option || "").trim().toLowerCase();
+
+const isRoutingType = (type) => type === "Dropdown";
+
+const createInitialSections = () => [
+  {
+    id: "about-you",
+    title: "About you",
+    description: "",
+    nextSection: SUBMIT_DESTINATION,
+    fields: buildDefaultFields(),
+  },
+];
+
+/**
+ * Keep every section's `nextSection` and every field's `routes` pointing only
+ * to a strictly later section or SUBMIT_DESTINATION. Prevents invalid backward
+ * or dangling links after deleting or reordering sections.
+ */
+function sanitizeSectionNavigation(sections) {
+  const indexById = new Map(sections.map((section, idx) => [section.id, idx]));
+
+  const isValidForwardTarget = (target, fromIndex) => {
+    if (!target) return false;
+    if (target === SUBMIT_DESTINATION) return true;
+    const toIndex = indexById.get(target);
+    return toIndex !== undefined && toIndex > fromIndex;
+  };
+
+  return sections.map((section, sectionIndex) => ({
+    ...section,
+    nextSection:
+      section.nextSection === ""
+        ? ""
+        : isValidForwardTarget(section.nextSection, sectionIndex)
+          ? section.nextSection
+          : SUBMIT_DESTINATION,
+    fields: (section.fields || []).map((field) => {
+      if (!isRoutingType(field.type)) {
+        return {
+          ...field,
+          conditionalLogicEnabled: false,
+          routes: [],
+        };
+      }
+
+      if (!Array.isArray(field.routes) || field.routes.length === 0) {
+        return field;
+      }
+
+      const validRoutes = field.routes.filter((route) =>
+        isValidForwardTarget(route?.goToSection, sectionIndex)
+      );
+
+      return {
+        ...field,
+        routes: validRoutes,
+      };
+    }),
+  }));
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  Main Hook                                 */
+/* -------------------------------------------------------------------------- */
 
 export function useCreateForm() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [formData, setFormData] = useState({ ...INITIAL_FORM_DATA });
-  const [fieldsList, setFieldsList] = useState(() => buildDefaultFields());
+  const [formData, setFormData] = useState({
+    ...INITIAL_FORM_DATA,
+  });
+
+  const [sections, setSections] = useState(createInitialSections);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState({});
 
-  // Creating a form is a write, so xcom only. Board can read forms but not add
-  // one. The route is guarded too; this is the second lock on the same door.
   const isAuthorized = canWrite(user?.role);
 
+  const fieldsList = useMemo(
+    () => sections.flatMap((section) => section.fields || []),
+    [sections]
+  );
+
+  const fieldCount = fieldsList.length;
+
   const updateField = useCallback((key, value) => {
-    setFormData((prev) => ({ ...prev, [key]: value }));
-  }, []);
-
-  const addField = useCallback(() => {
-    setFieldsList((prev) => [
+    setFormData((prev) => ({
       ...prev,
-      {
-        id: crypto.randomUUID(),
-        label: "",
-        type: "TextInput",
-        required: false,
-      },
-    ]);
+      [key]: value,
+    }));
   }, []);
 
-  // Full Name and Email are part of every form, not part of the layout the
-  // dashboard owner arranges: `submitForm` requires both, the ticket QR and the
-  // confirmation email are keyed on the email, and the submissions export on the
-  // name. So the label and type are pinned — editing either would change the id
-  // the answers are stored under and break those lookups — and `required` is
-  // forced back on. `moveField` still works: order does not affect any of it.
-  const updateFieldAt = useCallback((index, patch) => {
-    setFieldsList((prev) => {
-      const current = prev[index];
-      if (!current) return prev;
+  /* ---------------------------------------------------------------------- */
+  /*                              Section Operations                        */
+  /* ---------------------------------------------------------------------- */
 
-      const updated = [...prev];
-      // Label, type and `required` are pinned and re-applied after the patch, so
-      // nothing that reaches this can rename, retype or make optional the field
-      // the answers for a name or an email are stored under. Any other key in the
-      // patch still applies.
-      const next = isIdentityField(current)
-        ? { ...current, ...patch, label: current.label, type: current.type, required: true }
-        : { ...current, ...patch };
+  const addSection = useCallback(() => {
+    setSections((prev) => {
+      const title = `Section ${prev.length + 1}`;
 
-      // A Dropdown or Checkbox always offers "Other", so a submitter is never
-      // trapped by a list the author did not think of.
-      //
-      // Appending only on the transition *into* an options type is deliberate.
-      // Option edits arrive here too - renaming, adding, and above all
-      // removing - and appending on those would put "Other" straight back the
-      // moment the author deleted it, so the option could never be removed.
-      // Switching between Dropdown and Checkbox likewise leaves the author's
-      // list as it is, and `withOtherOption` is a no-op when it is already
-      // present, so nothing is ever duplicated.
-      updated[index] = entersOptionsType(current.type, next.type)
-        ? { ...next, options: withOtherOption(next.options) }
-        : next;
-      return updated;
+      return [
+        ...prev,
+        {
+          id: createSectionId(
+            title,
+            prev.map((page) => page.id)
+          ),
+          title,
+          description: "",
+          nextSection: SUBMIT_DESTINATION,
+          fields: [],
+        },
+      ];
     });
   }, []);
 
-  const removeFieldAt = useCallback((index) => {
-    setFieldsList((prev) => {
-      if (isIdentityField(prev[index])) return prev;
-      return prev.filter((_, i) => i !== index);
+  const updateSectionAt = useCallback((sectionIndex, patch) => {
+    setSections((prev) =>
+      prev.map((section, index) =>
+        index === sectionIndex
+          ? {
+              ...section,
+              ...patch,
+              id: section.id,
+            }
+          : section
+      )
+    );
+  }, []);
+
+  const duplicateSectionAt = useCallback((sectionIndex) => {
+    setSections((prev) => {
+      const source = prev[sectionIndex];
+      if (!source) return prev;
+
+      const baseTitle = (source.title || `Section ${sectionIndex + 1}`).trim();
+      const copyTitle = `${baseTitle} (Copy)`;
+      const newId = createSectionId(
+        copyTitle,
+        prev.map((item) => item.id)
+      );
+
+      const copiedFields = (source.fields || [])
+        .filter((field) => !isIdentityField(field))
+        .map((field) => ({
+          ...field,
+          id: crypto.randomUUID(),
+          label: field.label ? `${field.label} (Copy)` : "",
+          options: field.options ? [...field.options] : undefined,
+          conditionalLogicEnabled: false,
+          routes: [],
+        }));
+
+      const next = [...prev];
+      next.splice(sectionIndex + 1, 0, {
+        id: newId,
+        title: copyTitle,
+        description: source.description || "",
+        nextSection: SUBMIT_DESTINATION,
+        fields: copiedFields,
+      });
+
+      return sanitizeSectionNavigation(next);
     });
   }, []);
 
-  const moveField = useCallback((from, to) => {
-    setFieldsList((prev) => {
+  const removeSectionAt = useCallback((sectionIndex) => {
+    setSections((prev) => {
+      if (prev.length <= 1 || sectionIndex === 0) {
+        return prev;
+      }
+
+      const updated = prev.filter((_, index) => index !== sectionIndex);
+      return sanitizeSectionNavigation(updated);
+    });
+  }, []);
+
+  const moveSection = useCallback((from, to) => {
+    setSections((prev) => {
+      // Section 1 holds Full Name and Email and must stay first.
+      if (
+        from === to ||
+        from <= 0 ||
+        to <= 0 ||
+        from >= prev.length ||
+        to >= prev.length
+      ) {
+        return prev;
+      }
+
       const updated = [...prev];
       const [moved] = updated.splice(from, 1);
       updated.splice(to, 0, moved);
-      return updated;
+
+      return sanitizeSectionNavigation(updated);
     });
   }, []);
 
-  // Returns a flat `errors` object plus `fieldErrors`, keyed by field index, so
-  // the builder can put each message under the row that caused it. The server
-  // re-checks all of this; this exists to fail fast and point at the row.
+  /* ---------------------------------------------------------------------- */
+  /*                              Field Operations                          */
+  /* ---------------------------------------------------------------------- */
+
+  const addField = useCallback((sectionIndex, field = {}) => {
+    const newId = field.id || crypto.randomUUID();
+
+    setSections((prev) =>
+      prev.map((section, index) => {
+        if (index !== sectionIndex) {
+          return section;
+        }
+
+        const newField = {
+          id: newId,
+          label: "",
+          type: "TextInput",
+          required: false,
+          ...field,
+        };
+
+        if (isOptionsType(newField.type)) {
+          newField.options = newField.options?.length
+            ? [...newField.options]
+            : ["Option 1"];
+          newField.conditionalLogicEnabled =
+            isRoutingType(newField.type) &&
+            Boolean(field.conditionalLogicEnabled);
+          newField.routes =
+            isRoutingType(newField.type) && Array.isArray(field.routes)
+              ? field.routes
+              : [];
+        } else {
+          newField.options = undefined;
+          newField.conditionalLogicEnabled = false;
+          newField.routes = [];
+        }
+
+        return {
+          ...section,
+          fields: [...section.fields, newField],
+        };
+      })
+    );
+
+    return newId;
+  }, []);
+
+  const updateFieldAt = useCallback((sectionIndex, fieldIndex, patch) => {
+    setSections((prev) =>
+      prev.map((section, sIndex) => {
+        if (sIndex !== sectionIndex) {
+          return section;
+        }
+
+        const current = section.fields[fieldIndex];
+        if (!current) {
+          return section;
+        }
+
+        const next = isIdentityField(current)
+          ? {
+              ...current,
+              ...patch,
+              label: current.label,
+              type: current.type,
+              required: true,
+              conditionalLogicEnabled: false,
+              routes: [],
+            }
+          : {
+              ...current,
+              ...patch,
+            };
+
+        if (!isOptionsType(next.type)) {
+          next.options = undefined;
+          next.conditionalLogicEnabled = false;
+          next.routes = [];
+        } else if (entersOptionsType(current.type, next.type)) {
+          next.options = next.options?.length ? next.options : ["Option 1"];
+          next.conditionalLogicEnabled =
+            isRoutingType(next.type) && Boolean(patch.conditionalLogicEnabled);
+          next.routes = [];
+        } else {
+          next.options = Array.isArray(next.options)
+            ? next.options
+            : ["Option 1"];
+          if (!isRoutingType(next.type) || patch.conditionalLogicEnabled === false) {
+            next.conditionalLogicEnabled = false;
+            next.routes = [];
+          } else {
+            next.routes = Array.isArray(next.routes) ? next.routes : [];
+          }
+        }
+
+        // Only one Dropdown field per section may control section-based navigation.
+        const enablingRouting =
+          patch.conditionalLogicEnabled === true && isRoutingType(next.type);
+
+        const updatedFields = section.fields.map((item, idx) => {
+          if (idx === fieldIndex) return next;
+          if (enablingRouting && item.conditionalLogicEnabled) {
+            return {
+              ...item,
+              conditionalLogicEnabled: false,
+              routes: [],
+            };
+          }
+          return item;
+        });
+
+        return {
+          ...section,
+          fields: updatedFields,
+        };
+      })
+    );
+  }, []);
+
+  const removeFieldAt = useCallback((sectionIndex, fieldIndex) => {
+    setSections((prev) => {
+      const section = prev[sectionIndex];
+      if (!section) return prev;
+
+      const field = section.fields[fieldIndex];
+      if (!field || isIdentityField(field)) return prev;
+
+      return prev.map((item, index) =>
+        index === sectionIndex
+          ? {
+              ...item,
+              fields: item.fields.filter(
+                (_, position) => position !== fieldIndex
+              ),
+            }
+          : item
+      );
+    });
+  }, []);
+
+  const moveField = useCallback((sectionIndex, from, to) => {
+    setSections((prev) =>
+      prev.map((section, sIndex) => {
+        if (sIndex !== sectionIndex) {
+          return section;
+        }
+
+        if (
+          from === to ||
+          from < 0 ||
+          to < 0 ||
+          from >= section.fields.length ||
+          to >= section.fields.length
+        ) {
+          return section;
+        }
+
+        const updated = [...section.fields];
+        const [moved] = updated.splice(from, 1);
+        updated.splice(to, 0, moved);
+
+        return {
+          ...section,
+          fields: updated,
+        };
+      })
+    );
+  }, []);
+
+  /* ---------------------------------------------------------------------- */
+  /*                                Validation                              */
+  /* ---------------------------------------------------------------------- */
+
   const validate = useCallback(() => {
     const newErrors = {};
     const fieldErrors = {};
+    const sectionErrors = {};
 
-    if (!formData.title || !formData.title.trim()) {
+    if (!formData.title.trim()) {
       newErrors.title = "Form title is required";
     }
 
-    if (!formData.type || !formData.type.trim()) {
+    if (!formData.type.trim()) {
       newErrors.type = "Form type is required";
     }
 
-    if (formData.maxSubmissions && formData.maxSubmissions !== "") {
+    if (formData.maxSubmissions !== "") {
       const num = Number(formData.maxSubmissions);
+
       if (!Number.isInteger(num) || num <= 0) {
         newErrors.maxSubmissions = "Must be a positive number";
       }
@@ -132,79 +451,290 @@ export function useCreateForm() {
       }
     }
 
-    // The server refuses to enable the feature with an empty message, so catch
-    // it here where the message can be shown next to the textarea.
-    if (formData.sendEmailOnSubmission && !formData.submissionEmailBody.trim()) {
-      newErrors.submissionEmailBody = "Write the message to send, or turn the email off";
+    if (
+      formData.sendEmailOnSubmission &&
+      !formData.submissionEmailBody.trim()
+    ) {
+      newErrors.submissionEmailBody =
+        "Write the message to send, or turn the email off";
     }
 
-    if (fieldsList.length === 0) {
-      newErrors.fields = "Add at least one field to the form";
-      return { ...newErrors, fieldErrors };
+    if (sections.length === 0) {
+      newErrors.sections = "Add at least one section";
+
+      return {
+        ...newErrors,
+        fieldErrors,
+        sectionErrors,
+      };
     }
 
-    const firstIndexForId = new Map();
-    const duplicateLabels = [];
+    const sectionIds = new Set();
 
-    fieldsList.forEach((f, index) => {
-      const label = String(f.label ?? "").trim();
+    sections.forEach((section, sectionIndex) => {
+      const sectionProblems = [];
+      // Duplicate question labels are allowed across different sections,
+      // but must stay unique within the same section.
+      const sectionFieldIds = new Map();
 
-      if (!label) {
-        fieldErrors[index] = "Field label is required";
-        return;
+      if (!String(section.title || "").trim()) {
+        sectionProblems.push("Section title is required");
       }
 
-      if (!ALLOWED_TYPES.includes(f.type)) {
-        fieldErrors[index] = "Choose a valid field type";
-        return;
+      if (
+        !section.id ||
+        !SECTION_ID_RE.test(section.id) ||
+        section.id === SUBMIT_DESTINATION
+      ) {
+        sectionProblems.push("Invalid section ID");
       }
 
-      if (hasOptions(f.type)) {
-        const options = (f.options ?? []).filter((o) => o.trim());
-        if (options.length === 0) {
-          fieldErrors[index] =
-            "Add at least one option, or switch the type";
-          return;
+      if (sectionIds.has(section.id)) {
+        sectionProblems.push("Section IDs must be unique");
+      }
+
+      sectionIds.add(section.id);
+
+      if (!Array.isArray(section.fields) || section.fields.length === 0) {
+        sectionProblems.push("Add at least one question to this section");
+      }
+
+      if (section.nextSection) {
+        const targetIndex = sections.findIndex(
+          (item) => item.id === section.nextSection
+        );
+
+        if (
+          section.nextSection !== SUBMIT_DESTINATION &&
+          (targetIndex === -1 || targetIndex <= sectionIndex)
+        ) {
+          sectionProblems.push(
+            "Default destination must be a later section or Submit form"
+          );
         }
       }
 
-      // Ids are derived from labels server-side and are the keys answers are
-      // stored under, so a label that yields nothing is unusable, and two labels
-      // that yield the same id would silently share one answer.
-      const id = slugifyFieldLabel(label);
-      if (!id) {
-        fieldErrors[index] =
-          "This label can't be turned into a field id — use at least one letter or number";
-        return;
+      let routingFieldCount = 0;
+
+      (section.fields || []).forEach((field, fieldIndex) => {
+        const label = String(field.label ?? "").trim();
+
+        if (!fieldErrors[sectionIndex]) {
+          fieldErrors[sectionIndex] = {};
+        }
+
+        if (!label) {
+          fieldErrors[sectionIndex][fieldIndex] = "Field label is required";
+          return;
+        }
+
+        if (!ALLOWED_TYPES.includes(field.type)) {
+          fieldErrors[sectionIndex][fieldIndex] = "Choose a valid field type";
+          return;
+        }
+
+        const generatedId = slugifyFieldLabel(label);
+
+        if (!generatedId) {
+          fieldErrors[sectionIndex][fieldIndex] =
+            "Use a label containing at least one letter or number";
+          return;
+        }
+
+        if (sectionFieldIds.has(generatedId)) {
+          fieldErrors[sectionIndex][fieldIndex] =
+            "Duplicates an earlier field label in this section";
+
+          const previousFieldIndex = sectionFieldIds.get(generatedId);
+          fieldErrors[sectionIndex][previousFieldIndex] =
+            "This field label is duplicated in this section";
+        } else {
+          sectionFieldIds.set(generatedId, fieldIndex);
+        }
+
+        const trimmedOptions = isOptionsType(field.type)
+          ? (field.options || [])
+              .map((option) => String(option).trim())
+              .filter(Boolean)
+          : [];
+
+        if (isOptionsType(field.type)) {
+          if (trimmedOptions.length === 0) {
+            fieldErrors[sectionIndex][fieldIndex] = "Add at least one option";
+          } else if (
+            new Set(trimmedOptions.map(normalizeOption)).size !==
+            trimmedOptions.length
+          ) {
+            fieldErrors[sectionIndex][fieldIndex] = "Options must be unique";
+          }
+        }
+
+        const activeRoutes = field.conditionalLogicEnabled
+          ? (field.routes || []).filter(
+              (route) => String(route?.option || "").trim() && route?.goToSection
+            )
+          : [];
+
+        if (activeRoutes.length > 0) {
+          routingFieldCount++;
+
+          if (!isRoutingType(field.type)) {
+            fieldErrors[sectionIndex][fieldIndex] =
+              "Only Dropdown fields can have routes";
+          }
+
+          const trimmedOptionSet = new Set(trimmedOptions);
+          const seenOptions = new Set();
+
+          activeRoutes.forEach((route) => {
+            const optionValue = String(route.option || "").trim();
+
+            if (!optionValue || !trimmedOptionSet.has(optionValue)) {
+              fieldErrors[sectionIndex][fieldIndex] =
+                "Each route must use an existing option";
+            }
+
+            const normalizedRouteOption = normalizeOption(optionValue);
+
+            if (seenOptions.has(normalizedRouteOption)) {
+              fieldErrors[sectionIndex][fieldIndex] =
+                "An option cannot have more than one route";
+            }
+
+            seenOptions.add(normalizedRouteOption);
+
+            const targetIndex =
+              route.goToSection === SUBMIT_DESTINATION
+                ? sections.length
+                : sections.findIndex((item) => item.id === route.goToSection);
+
+            if (targetIndex === -1 || targetIndex <= sectionIndex) {
+              fieldErrors[sectionIndex][fieldIndex] =
+                "Route destination must be a later section or Submit form";
+            }
+          });
+        }
+      });
+
+      if (routingFieldCount > 1) {
+        sectionProblems.push(
+          "Only one question per section can control section navigation"
+        );
       }
 
-      if (firstIndexForId.has(id)) {
-        fieldErrors[index] = "Duplicates an earlier field label";
-        duplicateLabels.push(label);
-      } else {
-        firstIndexForId.set(id, index);
+      if (sectionProblems.length > 0) {
+        sectionErrors[sectionIndex] = sectionProblems.join(". ");
       }
     });
 
-    if (duplicateLabels.length > 0) {
-      newErrors.fields = `Every field label must be unique. These are repeated: ${duplicateLabels.join(", ")}`;
+    const hasIdentityFields = ["Full Name", "Email"].every((label) =>
+      sections[0]?.fields.some(
+        (field) => isIdentityField(field) && field.label === label
+      )
+    );
+
+    if (!hasIdentityFields) {
+      newErrors.fields =
+        "Full Name and Email must remain in the first section";
     }
 
-    return { ...newErrors, fieldErrors };
-  }, [formData, fieldsList]);
+    Object.keys(fieldErrors).forEach((sectionIndex) => {
+      if (Object.keys(fieldErrors[sectionIndex]).length === 0) {
+        delete fieldErrors[sectionIndex];
+      }
+    });
 
-  // Note: field `id`s are deliberately not sent. The server derives them from the
-  // labels (see server/utils/fieldId.js) because that id is the key every answer
-  // is stored under. The builder previously sent its own slug and a `_2` suffix for
-  // collisions, but the server overwrote both with a different algorithm, so two
-  // labels could still end up sharing one answer key.
+    return {
+      ...newErrors,
+      fieldErrors,
+      sectionErrors,
+    };
+  }, [formData, sections]);
+
+  /* ---------------------------------------------------------------------- */
+  /*                              Backend Payload                            */
+  /* ---------------------------------------------------------------------- */
+
   const buildPayload = useCallback(() => {
-    const payload = {};
+    const cleanSections = sanitizeSectionNavigation(sections);
 
-    payload.title = formData.title.trim();
-    payload.type = formData.type.trim();
+    const payload = {
+      title: formData.title.trim(),
+      type: formData.type.trim(),
+      requiresLogin: Boolean(formData.requiresLogin),
 
-    if (formData.description && formData.description.trim()) {
+      sections: cleanSections.map((section) => {
+        const sectionPayload = {
+          id: section.id,
+          title: section.title.trim(),
+
+          fields: section.fields.map((field) => {
+            const fieldPayload = {
+              label: field.label.trim(),
+              type: field.type,
+              required: isIdentityField(field)
+                ? true
+                : Boolean(field.required),
+            };
+
+            if (isOptionsType(field.type)) {
+              const trimmedOptions = (field.options || [])
+                .map((option) => String(option).trim())
+                .filter(Boolean);
+
+              fieldPayload.options = trimmedOptions;
+
+              if (
+                isRoutingType(field.type) &&
+                field.conditionalLogicEnabled &&
+                field.routes?.length
+              ) {
+                const optionSet = new Set(trimmedOptions);
+                const seen = new Set();
+
+                const cleanRoutes = field.routes
+                  .map((route) => ({
+                    option: String(route?.option || "").trim(),
+                    goToSection: String(route?.goToSection || "").trim(),
+                  }))
+                  .filter((route) => {
+                    if (
+                      !route.option ||
+                      !route.goToSection ||
+                      !optionSet.has(route.option) ||
+                      seen.has(route.option)
+                    ) {
+                      return false;
+                    }
+                    seen.add(route.option);
+                    return true;
+                  });
+
+                if (cleanRoutes.length > 0) {
+                  fieldPayload.routes = cleanRoutes;
+                }
+              }
+            }
+
+            return fieldPayload;
+          }),
+        };
+
+        if (section.description?.trim()) {
+          sectionPayload.description = section.description.trim();
+        }
+
+        if (section.nextSection) {
+          sectionPayload.nextSection = section.nextSection;
+        }
+
+        return sectionPayload;
+      }),
+
+      sendEmailOnSubmission: Boolean(formData.sendEmailOnSubmission),
+    };
+
+    if (formData.description.trim()) {
       payload.description = formData.description.trim();
     }
 
@@ -213,49 +743,28 @@ export function useCreateForm() {
     }
 
     if (formData.endDate) {
-      payload.endDate = new Date(formData.endDate + "T23:59:59.999Z").toISOString();
+      payload.endDate = new Date(
+        `${formData.endDate}T23:59:59.999Z`
+      ).toISOString();
     }
 
-    if (formData.maxSubmissions && formData.maxSubmissions !== "") {
+    if (formData.maxSubmissions !== "") {
       payload.maxSubmissions = Number(formData.maxSubmissions);
     }
 
-    // Always sent as a real boolean. The server rejects anything else, and a
-    // truthy string such as "false" would otherwise make a public form
-    // login-only.
-    payload.requiresLogin = Boolean(formData.requiresLogin);
-
-    payload.sendEmailOnSubmission = Boolean(formData.sendEmailOnSubmission);
-
-    // The server rejects an enabled flag with an empty body, so only send the
-    // wording when the feature is on. The subject is optional: the server falls
-    // back to "We received your submission for <title>".
     if (formData.sendEmailOnSubmission) {
-      payload.submissionEmailSubject = formData.submissionEmailSubject.trim();
+      payload.submissionEmailSubject =
+        formData.submissionEmailSubject.trim();
+
       payload.submissionEmailBody = formData.submissionEmailBody.trim();
     }
 
-    payload.fields = fieldsList.map((f) => {
-      const fieldObj = {
-        label: f.label.trim(),
-        type: f.type,
-        // Belt and braces: the row controls are already locked, and the server
-        // rejects an optional name or email, so never emit one.
-        required: isIdentityField(f) ? true : Boolean(f.required),
-      };
-
-      if (hasOptions(f.type) && f.options) {
-        const filled = f.options
-          .map((o) => o.trim())
-          .filter((o) => o.length > 0);
-        if (filled.length > 0) fieldObj.options = filled;
-      }
-
-      return fieldObj;
-    });
-
     return payload;
-  }, [formData, fieldsList]);
+  }, [formData, sections]);
+
+  /* ---------------------------------------------------------------------- */
+  /*                                   Submit                                */
+  /* ---------------------------------------------------------------------- */
 
   const handleSubmit = useCallback(async () => {
     setErrors({});
@@ -267,14 +776,16 @@ export function useCreateForm() {
       return;
     }
 
-    // `fieldErrors` is always present (possibly empty), so it has to be split out
-    // before testing whether anything actually failed.
-    const { fieldErrors, ...formErrors } = validate();
-    if (
-      Object.keys(formErrors).length > 0 ||
-      Object.keys(fieldErrors).length > 0
-    ) {
-      setErrors({ ...formErrors, fieldErrors });
+    const validationErrors = validate();
+
+    const hasErrors = Object.entries(validationErrors).some(([key, value]) =>
+      key === "fieldErrors" || key === "sectionErrors"
+        ? Object.keys(value || {}).length > 0
+        : Boolean(value)
+    );
+
+    if (hasErrors) {
+      setErrors(validationErrors);
       return;
     }
 
@@ -282,15 +793,17 @@ export function useCreateForm() {
 
     try {
       const payload = buildPayload();
+
       await api.post("/form", payload);
 
       setFormData({ ...INITIAL_FORM_DATA });
-      setFieldsList(buildDefaultFields());
+      setSections(createInitialSections());
 
       navigate("/dashboard/forms");
     } catch (error) {
       const status = error.response?.status;
       const data = error.response?.data || {};
+
       const serverMsg =
         data.message ||
         data.error ||
@@ -299,38 +812,22 @@ export function useCreateForm() {
         (typeof data === "string" ? data : null);
 
       if (data.errors && typeof data.errors === "object") {
-        const mapped = {};
-        for (const [key, msg] of Object.entries(data.errors)) {
-          const message = Array.isArray(msg) ? msg[0] : msg;
-          if (key in INITIAL_FORM_DATA) {
-            mapped[key] = message;
-          }
-        }
-
-        if (Object.keys(mapped).length > 0) {
-          setErrors(mapped);
-        } else {
-          setErrors({
-            general:
-              serverMsg ||
-              "Validation failed. Please check your inputs.",
-          });
-        }
+        setErrors({
+          general:
+            serverMsg || "Validation failed. Please check your inputs.",
+        });
       } else if (status === 401 || status === 403) {
         setErrors({
           general:
-            serverMsg ||
-            "You are not authorized to perform this action.",
-        });
-      } else if (serverMsg) {
-        setErrors({ general: serverMsg });
-      } else if (status === 400) {
-        setErrors({
-          general: "Validation failed. Please check your inputs.",
+            serverMsg || "You are not authorized to perform this action.",
         });
       } else {
         setErrors({
-          general: "Something went wrong, please try again.",
+          general:
+            serverMsg ||
+            (status === 400
+              ? "Validation failed. Please check your inputs."
+              : "Something went wrong, please try again."),
         });
       }
     } finally {
@@ -341,11 +838,22 @@ export function useCreateForm() {
   return {
     formData,
     updateField,
+
+    sections,
     fieldsList,
+    fieldCount,
+
+    addSection,
+    updateSectionAt,
+    duplicateSectionAt,
+    removeSectionAt,
+    moveSection,
+
     addField,
     updateFieldAt,
     removeFieldAt,
     moveField,
+
     handleSubmit,
     isSubmitting,
     errors,
