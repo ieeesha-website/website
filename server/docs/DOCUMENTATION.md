@@ -47,16 +47,24 @@ server/
 ├── config/
 │   ├── db.js                 # MongoDB connection (Mongoose)
 │   └── cloudinary.js         # Cloudinary SDK configuration
-├── controllers/              # Business logic per domain
-│   ├── userController.js     # Auth, registration, profiles, member management, exports
-│   ├── activityController.js # Activities CRUD + featured activities
-│   ├── formController.js     # Dynamic form builder CRUD
-│   ├── submissionController.js # Form submissions, QR scan, Excel export
-│   ├── committeeRequestController.js # Committee join workflow
-│   ├── crewController.js     # Crew directory CRUD
-│   ├── seasonController.js   # Seasons (Counselor + Excom + Board) and which one is published
-│   ├── emailController.js    # Bulk email campaigns + logs
-│   └── statsController.js    # Dashboard analytics aggregation
+├── modules/                  # Domain modules: each owns its controller and routes
+│   ├── auth/                 # Authentication: register, login, OTP, password flows
+│   ├── user/                 # User profile and member event history
+│   ├── member/               # Internal users and member management
+│   ├── member-export/        # User/member Excel exports
+│   ├── activity/             # Activities CRUD
+│   ├── featured-activity/    # Featured activities management and listing
+│   ├── form/                 # Dynamic form builder CRUD
+│   ├── submission/           # Form submission creation and retrieval
+│   ├── ticket/               # QR ticket scanning and attendance updates
+│   ├── submission-export/    # Form submission Excel export
+│   ├── committee-request/    # Committee join workflow
+│   ├── crew/                 # Crew directory CRUD
+│   ├── season/               # Seasons (Counselor + Excom + Board) and published season
+│   ├── email/                # Bulk email campaigns + logs
+│   ├── settings/             # Site settings (registration / committee applications)
+│   ├── backup/               # Database backup / restore (mounted at /api/admin)
+│   └── stats/                # Dashboard analytics aggregation
 ├── models/                   # Mongoose schemas
 │   ├── UserModel.js          # Users (roles, OTP, reset tokens)
 │   ├── ActivityModel.js      # Events/activities
@@ -67,7 +75,6 @@ server/
 │   ├── crewModel.js          # Team members shown on site (season + section + links)
 │   ├── seasonModel.js        # Seasons, and which one is published on the home page
 │   └── EmailLog.js           # Bulk email delivery log
-├── routes/                   # Express routers per domain
 ├── middleware/
 │   ├── authMiddleware.js     # protect (JWT cookie) + authorize (RBAC)
 │   ├── uploadMiddleware.js   # Multer memory-storage config
@@ -81,6 +88,12 @@ server/
 └── view/
     └── emails_Templates/     # HTML email templates
 ```
+
+All authentication, profile, member-management and member-export routers are
+mounted under the existing `/api/users` base path to preserve the frontend API
+contract. Activity-specific routes are mounted before the generic activity
+`/:id` route, and ticket/export routes are mounted before the generic
+submission `/:userid/:formid` route to prevent route shadowing.
 
 ## 1.4 Environment Variables
 
@@ -2025,8 +2038,8 @@ Returns all submissions with aggregate counters.
 ```
 
 *A submission carries no review status. `attended` (and `attendedAt`) is the only
-state it has, set when a ticket is scanned, and the counters above are built from
-it.*
+state it has — set when a ticket is scanned or from the submissions table (see
+3.6.6) — and the counters above are built from it.*
 
 ### 3.6.5 Submissions for One Form (Admin)
 
@@ -2056,7 +2069,43 @@ reloaded page fell back to showing raw field ids instead of the questions.
 // 404 — { "message": "Form not found" }
 ```
 
-### 3.6.6 Export Submissions to Excel
+### 3.6.6 Set Submission Attendance (Admin)
+
+`PUT /api/submissions/:id/attendance`
+
+- **Auth:** Yes - roles: `board`, `xcom` (the same roles that may scan a ticket)
+
+**Request body**
+
+```json
+{ "attended": true }
+```
+
+**Success Response — `200 OK`**
+
+```json
+{
+  "submission": {
+    "_id": "...",
+    "attended": true,
+    "attendedAt": "2026-11-24T10:15:00.000Z"
+  }
+}
+```
+
+Passing `false` clears `attendedAt`. The update writes only the attendance
+fields: answers are never revalidated or rewritten, so older submissions whose
+form has since changed remain intact. The submissions page applies the change
+optimistically and rolls it back if this call fails.
+
+**Error Responses**
+
+```json
+// 400 — { "message": "Attendance must be a boolean" }
+// 404 — { "message": "Submission not found" }
+```
+
+### 3.6.7 Export Submissions to Excel
 
 `GET /api/submissions/export/:formId`
 
@@ -2079,7 +2128,7 @@ is not being tracked.
 // 404 — { "message": "Form not found in database" } | { "message": "No submissions found for this form" }
 ```
 
-### 3.6.7 Download Submitted File
+### 3.6.8 Download Submitted File
 
 `GET /api/submissions/download?url=<encoded cloudinary url>`
 

@@ -1,11 +1,10 @@
 const fs = require("fs");
 const path = require("path");
 const envPath = [
-  path.resolve(process.cwd(), "..env"),
-  path.join(__dirname, "..env"),
-  path.join(__dirname, "env"),
+  path.resolve(process.cwd(), ".env"),
+  path.join(__dirname, ".env"),
 ].find(candidate => fs.existsSync(candidate));
-require("dotenv").config({ path: envPath, quiet: true });
+require("dotenv").config({ ...(envPath ? { path: envPath } : {}), quiet: true });
 
 const express = require("express");
 const cors = require("cors");

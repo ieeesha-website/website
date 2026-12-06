@@ -3,6 +3,8 @@ import { useParams, useLocation, Link } from "react-router-dom";
 import { ArrowLeft, FileText, Loader2, ChevronDown, ChevronUp, Download, ExternalLink, ArrowDownUp, Check } from "lucide-react";
 import { useFormSubmissions } from "../../../hooks/dashboard/useGetSubmissions";
 import { useExportFormSubmissions } from "../../../hooks/dashboard/forms/useExportFormSubmissions";
+import { useToggleSubmissionAttendance } from "../../../hooks/dashboard/forms/useToggleSubmissionAttendance";
+import AdvancedSearch from "../../../components/dashboard/AdvancedSearch";
 import { composeOtherValue } from "../../../data/fieldTypes";
 
 function isFileUrl(value) {
@@ -38,12 +40,65 @@ function getAttachmentUrl(url) {
   return url;
 }
 
-function SubmissionRow({ submission, index, fieldLabelMap, fieldsById, tracksAttendance, columnCount }) {
+// One lower-case haystack per submission, built from everything a committee
+// might reasonably look a response up by. Answer labels are deliberately left
+// out: searching "email" should find people, not every form that asks for one.
+function searchableText(submission, fieldsById) {
+  const values = [
+    submission.userId?.name,
+    submission.userId?.email,
+    submission.registrantEmail,
+    submission.ticketCode,
+    submission.createdAt
+      ? new Date(submission.createdAt).toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "",
+  ];
+
+  Object.entries(submission.answers || {}).forEach(([key, answer]) => {
+    const field = fieldsById?.[key];
+    values.push(
+      field ? composeOtherValue(field, answer, submission.otherAnswers) : answer
+    );
+  });
+  Object.values(submission.otherAnswers || {}).forEach((value) =>
+    values.push(value)
+  );
+
+  return values
+    .flat(Infinity)
+    .filter((value) => value !== null && value !== undefined)
+    .join(" ")
+    .toLowerCase();
+}
+
+function SubmissionRow({
+  submission,
+  index,
+  fieldLabelMap,
+  fieldsById,
+  tracksAttendance,
+  columnCount,
+  onToggleAttendance,
+  updating,
+}) {
   const [expanded, setExpanded] = useState(false);
 
+  // Guests have no linked user, so their full name lives in the form's name
+  // answer. Fall back to the email only when that answer is missing.
+  const nameField = Object.values(fieldsById || {}).find(
+    (field) => /name/i.test(field.label || "") || /(full[_-]?)?name/i.test(field.id || "")
+  );
+  const answerName = nameField ? submission.answers?.[nameField.id] : null;
   const name =
     submission.userId?.name ||
-    submission.registrantEmail?.split("@")[0] ||
+    (typeof answerName === "string" && answerName.trim() ? answerName : "") ||
+    submission.registrantEmail ||
     "Anonymous";
   const email =
     submission.userId?.email || submission.registrantEmail || "—";
@@ -76,15 +131,23 @@ function SubmissionRow({ submission, index, fieldLabelMap, fieldsById, tracksAtt
         </td>
         {tracksAttendance && (
           <td className="px-4 py-3">
-            <span
-              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!!submission.attended}
+              aria-label={`Mark ${name} as ${submission.attended ? "not attended" : "attended"}`}
+              title={`Click to mark as ${submission.attended ? "Not Attended" : "Attended"}`}
+              onClick={() => onToggleAttendance(submission)}
+              disabled={updating}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer hover:brightness-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60 disabled:cursor-wait ${
                 submission.attended
                   ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
                   : "bg-gray-100 text-gray-600 dark:bg-gray-700/50 dark:text-gray-400"
               }`}
             >
+              {updating && <Loader2 size={11} className="animate-spin" />}
               {submission.attended ? "Attended" : "Not Attended"}
-            </span>
+            </button>
           </td>
         )}
         <td className="px-4 py-3 text-xs text-muted">{date}</td>
@@ -201,8 +264,11 @@ export default function ShowFormSubmissions() {
   // link, which used to leave every answer labelled with a raw field id.
   const location = useLocation();
 
-  const { submissions, total, form, isLoading, error } = useFormSubmissions(formId);
+  const { submissions, setSubmissions, total, form, isLoading, error } =
+    useFormSubmissions(formId);
   const { exporting, exportSubmissions } = useExportFormSubmissions();
+  const { toggleAttendance, updatingIds } =
+    useToggleSubmissionAttendance(setSubmissions);
 
   const formTitle = form?.title || "Form";
   // Only an `attendance` form mints a ticket, so only an `attendance` form can
@@ -229,14 +295,43 @@ export default function ShowFormSubmissions() {
   const [sortOrder, setSortOrder] = useState("oldest");
   const [orderOpen, setOrderOpen] = useState(false);
 
+  const attendedCount = useMemo(
+    () => submissions.filter((submission) => !!submission.attended).length,
+    [submissions],
+  );
+
   const sortedSubmissions = useMemo(
     () =>
       [...submissions].sort((a, b) => {
+        if (sortOrder === "attendedFirst" || sortOrder === "attendedLast") {
+          const diff = Number(!!b.attended) - Number(!!a.attended);
+          if (diff !== 0) {
+            return sortOrder === "attendedFirst" ? diff : -diff;
+          }
+        }
         const ta = new Date(a.createdAt || 0).getTime();
         const tb = new Date(b.createdAt || 0).getTime();
-        return sortOrder === "oldest" ? ta - tb : tb - ta;
+        return sortOrder === "newest" || sortOrder === "attendedFirst"
+          ? tb - ta
+          : ta - tb;
       }),
     [submissions, sortOrder],
+  );
+
+  const [search, setSearch] = useState("");
+  const searchTerms = useMemo(
+    () => search.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [search],
+  );
+  const visibleSubmissions = useMemo(
+    () =>
+      searchTerms.length
+        ? sortedSubmissions.filter((submission) => {
+            const text = searchableText(submission, fieldsById);
+            return searchTerms.every((term) => text.includes(term));
+          })
+        : sortedSubmissions,
+    [sortedSubmissions, searchTerms, fieldsById],
   );
 
   const handleExport = () => exportSubmissions(formId, formTitle);
@@ -286,6 +381,12 @@ export default function ShowFormSubmissions() {
             <p className="text-xs text-muted">
               <span className="font-semibold text-foreground">{total}</span>{" "}
               {total === 1 ? "response" : "responses"}
+              {tracksAttendance && (
+                <span className="ms-2">
+                  · <span className="font-semibold text-green-600 dark:text-green-400">{attendedCount}</span>{" "}
+                  attended / {total}
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -305,7 +406,13 @@ export default function ShowFormSubmissions() {
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-foreground border border-border rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.04] transition-colors shrink-0"
             >
               <ArrowDownUp size={16} />
-              {sortOrder === "oldest" ? "Oldest" : "Newest"}
+              {sortOrder === "oldest"
+                ? "Oldest"
+                : sortOrder === "newest"
+                  ? "Newest"
+                  : sortOrder === "attendedFirst"
+                    ? "Attended First"
+                    : "Attended Last"}
               <ChevronDown
                 size={14}
                 className={`transition-transform ${orderOpen ? "rotate-180" : ""}`}
@@ -317,7 +424,39 @@ export default function ShowFormSubmissions() {
                   className="fixed inset-0 z-10"
                   onClick={() => setOrderOpen(false)}
                 />
-                <div className="absolute right-0 mt-2 w-40 z-20 bg-white dark:bg-[#1a1f2e] border border-gray-100 dark:border-[#222936] rounded-lg shadow-lg overflow-hidden">
+                <div className="absolute right-0 mt-2 w-44 z-20 bg-white dark:bg-[#1a1f2e] border border-gray-100 dark:border-[#222936] rounded-lg shadow-lg overflow-hidden">
+                  {tracksAttendance && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setSortOrder("attendedFirst");
+                          setOrderOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-sm text-left hover:bg-gray-50 dark:hover:bg-white/[0.04] transition-colors ${
+                          sortOrder === "attendedFirst"
+                            ? "font-semibold text-primary"
+                            : "text-foreground"
+                        }`}
+                      >
+                        Attended First
+                        {sortOrder === "attendedFirst" && <Check size={14} />}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSortOrder("attendedLast");
+                          setOrderOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-sm text-left hover:bg-gray-50 dark:hover:bg-white/[0.04] transition-colors ${
+                          sortOrder === "attendedLast"
+                            ? "font-semibold text-primary"
+                            : "text-foreground"
+                        }`}
+                      >
+                        Attended Last
+                        {sortOrder === "attendedLast" && <Check size={14} />}
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() => {
                       setSortOrder("oldest");
@@ -365,8 +504,26 @@ export default function ShowFormSubmissions() {
         </div>
       </div>
 
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <AdvancedSearch
+          value={search}
+          onChange={setSearch}
+          placeholder="Search by name, email, ticket or answer..."
+          className="sm:max-w-md"
+        />
+        {searchTerms.length > 0 && (
+          <p className="text-xs text-muted">
+            Showing{" "}
+            <span className="font-semibold text-foreground">
+              {visibleSubmissions.length}
+            </span>{" "}
+            of {total} {total === 1 ? "response" : "responses"}
+          </p>
+        )}
+      </div>
+
       <div className="bg-white dark:bg-[#1a1f2e] rounded-xl border border-gray-100 dark:border-[#222936] shadow-sm overflow-hidden">
-        {sortedSubmissions.length > 0 ? (
+        {visibleSubmissions.length > 0 ? (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead className="bg-[#F8FAFC] dark:bg-[#202636]">
@@ -378,7 +535,7 @@ export default function ShowFormSubmissions() {
                   <th className="px-4 w-32 text-right">ANSWERS</th>
                 </tr>
               </thead>
-              {sortedSubmissions.map((submission, i) => (
+              {visibleSubmissions.map((submission, i) => (
                 <SubmissionRow
                   key={submission._id}
                   submission={submission}
@@ -387,6 +544,8 @@ export default function ShowFormSubmissions() {
                   fieldsById={fieldsById}
                   tracksAttendance={tracksAttendance}
                   columnCount={columnCount}
+                  onToggleAttendance={toggleAttendance}
+                  updating={updatingIds.includes(submission._id)}
                 />
               ))}
             </table>
@@ -396,12 +555,31 @@ export default function ShowFormSubmissions() {
             <div className="w-14 h-14 rounded-xl bg-gray-100 dark:bg-gray-700/50 flex items-center justify-center mb-4">
               <FileText size={24} className="text-muted" />
             </div>
-            <h3 className="text-foreground font-semibold text-base mb-1">
-              No responses yet
-            </h3>
-            <p className="text-muted text-sm max-w-[280px] text-center">
-              This form hasn&apos;t received any responses yet.
-            </p>
+            {searchTerms.length > 0 ? (
+              <>
+                <h3 className="text-foreground font-semibold text-base mb-1">
+                  No matching responses
+                </h3>
+                <p className="text-muted text-sm max-w-[280px] text-center">
+                  Try a different name, email, ticket or answer.
+                </p>
+                <button
+                  onClick={() => setSearch("")}
+                  className="mt-4 text-xs font-medium text-primary hover:text-primary-dark transition-colors"
+                >
+                  Clear search
+                </button>
+              </>
+            ) : (
+              <>
+                <h3 className="text-foreground font-semibold text-base mb-1">
+                  No responses yet
+                </h3>
+                <p className="text-muted text-sm max-w-[280px] text-center">
+                  This form hasn&apos;t received any responses yet.
+                </p>
+              </>
+            )}
           </div>
         )}
       </div>
