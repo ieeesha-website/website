@@ -1,10 +1,12 @@
+const mongoose = require('mongoose');
 const Submission = require('../../models/SubmissionModel');
 const Form = require('../../models/FormModel');
 const ExcelJS = require('exceljs');
-const { catchAsync } = require('../../middleware/errorsMiddleware');
+const { catchAsync, AppError } = require('../../middleware/errorsMiddleware');
 
 // Rebuilds display values for dynamic fields, including "Other" answers.
 const { composeAnswerValue } = require('../../utils/otherOption');
+const { getFormFields, getFormSections } = require('../../utils/fieldIdentity');
 
 // @desc    Export Responses to Excel (Print Feature)
 // @route   GET /api/submissions/export?formId=...
@@ -12,13 +14,16 @@ const { composeAnswerValue } = require('../../utils/otherOption');
 const exportSubmissionsToExcel = catchAsync(async (req, res) => {
   try {
     const { formId } = req.params;
-    if (!formId) return res.status(400).json({ message: 'Form ID is required' });
-    
+    if (!formId || !mongoose.Types.ObjectId.isValid(formId)) {
+      throw new AppError('Invalid form ID', 400, 'INVALID_FORM_ID');
+    }
+
     // 1. Get Form & Submissions
     const form = await Form.findById(formId);
     if (!form) {
       return res.status(404).json({ message: 'Form not found in database' });
     }
+    const fields = getFormFields(form);
     const submissions = await Submission.find({ formId })
       .populate('userId', 'name email phone university college yearOfStudy position organization')
       .sort('-createdAt')
@@ -80,12 +85,31 @@ const exportSubmissionsToExcel = catchAsync(async (req, res) => {
       { header: 'Year of Study', key: 'userYearOfStudy', width: 12 },
     ];
 
-    // Add columns dynamically based on Form questions
+    // Add columns dynamically based on Form questions (supports both sections and legacy flat fields).
+    // When multiple sections reuse the same question label, disambiguate the header with the section title.
+    const formSections = getFormSections(form);
+    const labelCounts = new Map();
+    for (const field of fields) {
+      const key = String(field.label || 'Question').trim().toLowerCase();
+      labelCounts.set(key, (labelCounts.get(key) || 0) + 1);
+    }
+
     const answerColumns = [];
-    if (form.fields && Array.isArray(form.fields)) {
-      form.fields.forEach(field => {
-        answerColumns.push({ header: field.label || 'Question', key: field.id, width: 30 });
-      });
+    for (const section of formSections) {
+      for (const field of section.fields || []) {
+        const baseLabel = field.label || 'Question';
+        const isRepeated =
+          (labelCounts.get(baseLabel.trim().toLowerCase()) || 0) > 1;
+        const header =
+          isRepeated && section.title
+            ? `${baseLabel} (${section.title})`
+            : baseLabel;
+        answerColumns.push({
+          header,
+          key: field.id,
+          width: 30,
+        });
+      }
     }
 
     const columns = [...userInfoColumns, ...answerColumns];
@@ -154,7 +178,7 @@ const exportSubmissionsToExcel = catchAsync(async (req, res) => {
         // Keyed by field id, so an "Other" choice can be put back together with
         // the detail the submitter typed. Without this the spreadsheet says
         // "Other" and the answer the committee actually needs is missing.
-        const fieldsById = new Map((form.fields || []).map((f) => [f.id, f]));
+        const fieldsById = new Map(fields.map((f) => [f.id, f]));
         const processedAnswers = {};
         for (const [key, value] of Object.entries(sub.answers)) {
           const field = fieldsById.get(key);

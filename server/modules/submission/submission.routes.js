@@ -1,16 +1,19 @@
 const express = require('express');
 const submissionRouter = express.Router();
-const { 
-  submitForm, 
+const {
+  submitForm,
   getUserSubmission,
   getSubmissions,
   getSubmissionsForForm,
-  editSubmission, 
-  downloadFile
+  downloadFile,
 } = require('./submission.controller');
 const upload = require('../../middleware/uploadMiddleware');
-
-const { protect, authorize, optionalProtect, authorizeSelfOr } = require('../../middleware/authMiddleware');
+const {
+  protect,
+  authorize,
+  optionalProtect,
+  authorizeSelfOr,
+} = require('../../middleware/authMiddleware');
 const { VIEW_ROLES } = require('../../constants/roles');
 
 // 1. Submit — public route. `optionalProtect` attaches `req.user` when a valid
@@ -18,21 +21,31 @@ const { VIEW_ROLES } = require('../../constants/roles');
 //    The controller enforces the form's `requiresLogin` setting.
 submissionRouter.post('/', optionalProtect, upload.any(), submitForm);
 
-// 3. View & attendance check-in from the table. Board may check people
-//    in here just as it may through /scan; every other action stays xcom-only.
-submissionRouter.get('/form/:formId', protect, authorize(...VIEW_ROLES), getSubmissionsForForm);
-submissionRouter.get('/download', protect, authorize(...VIEW_ROLES), downloadFile);
-// "Have I already submitted this form?" — the caller's own submission, which is
-// why it lives in the public-facing form UI and only needs a session. Scoping
-// the :userid to the session stops it being an IDOR over everyone else's
-// answers. board/xcom keep the ability to look up any single submission.
+// 2. View submissions & download uploaded files (VIEW_ROLES).
+//    Ticket scan (/scan), attendance toggle (/:id/attendance), and Excel export
+//    (/export/:formId) are mounted ahead of this router via ticket.routes.js
+//    and submission-export.routes.js.
+submissionRouter.get(
+  '/form/:formId',
+  protect,
+  authorize(...VIEW_ROLES),
+  getSubmissionsForForm
+);
+submissionRouter.get(
+  '/download',
+  protect,
+  authorize(...VIEW_ROLES),
+  downloadFile
+);
+
+// 3. "Have I already submitted this form?" — scoped to the session (or VIEW_ROLES).
 submissionRouter.get(
   '/:userid/:formid',
   protect,
   authorizeSelfOr(...VIEW_ROLES),
-  getUserSubmission,
+  getUserSubmission
 );
-submissionRouter.get('/', protect, authorize(...VIEW_ROLES), getSubmissions);
-// submissionRouter.put('/:userid/:formid', protect, authorize(...WRITE_ROLES), editSubmission);
 
-module.exports = submissionRouter; 
+submissionRouter.get('/', protect, authorize(...VIEW_ROLES), getSubmissions);
+
+module.exports = submissionRouter;
