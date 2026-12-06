@@ -7,7 +7,6 @@ import {
   ALLOWED_TYPES,
   isOptionsType,
   entersOptionsType,
-  withOtherOption,
 } from "../../../data/fieldTypes";
 import { slugifyFieldLabel } from "../../../utils/fieldId";
 import {
@@ -15,7 +14,7 @@ import {
   isIdentityField,
 } from "../../../utils/formIdentity";
 
-const SUBMIT = "__submit__";
+export const SUBMIT_DESTINATION = "__submit__";
 const SECTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const INITIAL_FORM_DATA = {
@@ -36,13 +35,13 @@ const INITIAL_FORM_DATA = {
 /* -------------------------------------------------------------------------- */
 
 const createSectionId = (title, existingIds = []) => {
-  const base = (slugifyFieldLabel(title) || "page").slice(0, 48);
+  const base = (slugifyFieldLabel(title) || "section").slice(0, 48);
   const used = new Set(existingIds);
 
   let candidate = base;
   let counter = 2;
 
-  while (used.has(candidate) || candidate === SUBMIT) {
+  while (used.has(candidate) || candidate === SUBMIT_DESTINATION) {
     candidate = `${base}_${counter++}`;
   }
 
@@ -52,213 +51,51 @@ const createSectionId = (title, existingIds = []) => {
 const normalizeOption = (option) =>
   String(option || "").trim().toLowerCase();
 
-const isOtherOption = (option) =>
-  normalizeOption(option) === "other";
-
-const isConditionalDropdown = (field) =>
-  field?.type === "Dropdown";
-
 const createInitialSections = () => [
   {
     id: "about-you",
-    title: "About You",
+    title: "About you",
     description: "",
     nextSection: "",
     fields: buildDefaultFields(),
   },
 ];
 
-/* -------------------------------------------------------------------------- */
-/*                    Automatic Conditional Questions                         */
-/* -------------------------------------------------------------------------- */
-
 /**
- * Each Dropdown option gets its own generated section.
- *
- * Example:
- *
- * Status:
- *   Student  -> Student
- *   Graduate -> Graduate
- *   Employee -> Employee
- *   Other    -> Submit form
- *
- * Generated sections are normal backend sections.
- * The generatedByFieldId and generatedForOption properties
- * are internal metadata and are not included in the payload.
- *
- * The admin can override where each option goes through
- * field.optionDestinations (internal, not sent to the backend).
+ * Keep every section's `nextSection` and every field's `routes` pointing only
+ * to a strictly later section or SUBMIT_DESTINATION. Prevents invalid backward
+ * or dangling links after deleting or reordering sections.
  */
-function syncConditionalSections(sections, sourceFieldId) {
-  if (!sourceFieldId) {
-    return sections;
-  }
+function sanitizeSectionNavigation(sections) {
+  const indexById = new Map(sections.map((section, idx) => [section.id, idx]));
 
-  const existingGeneratedPages = sections.filter(
-    (section) => section.generatedByFieldId === sourceFieldId
-  );
-
-  // Remove old generated sections before rebuilding them.
-  const baseSections = sections.filter(
-    (section) => section.generatedByFieldId !== sourceFieldId
-  );
-
-  const sourceSectionIndex = baseSections.findIndex((section) =>
-    section.fields?.some((field) => field.id === sourceFieldId)
-  );
-
-  // The source field was removed.
-  if (sourceSectionIndex === -1) {
-    return baseSections;
-  }
-
-  const sourceSection = baseSections[sourceSectionIndex];
-
-  const sourceFieldIndex = sourceSection.fields.findIndex(
-    (field) => field.id === sourceFieldId
-  );
-
-  const sourceField = sourceSection.fields[sourceFieldIndex];
-  const savedGeneratedPages = [
-    ...existingGeneratedPages,
-    ...(sourceField.conditionalSections || []),
-  ];
-
-  const existingPagesByOption = new Map(
-    savedGeneratedPages.map((section) => [
-      normalizeOption(section.generatedForOption),
-      section,
-    ])
-  );
-
-  // Turning the toggle off hides the generated pages without losing
-  // the questions already entered for each option.
-  if (
-    !isConditionalDropdown(sourceField) ||
-    sourceField.conditionalLogicEnabled === false
-  ) {
-    const removedIds = new Set(
-      existingGeneratedPages.map((section) => section.id)
-    );
-
-    return baseSections.map((section) => ({
-      ...section,
-      nextSection: removedIds.has(section.nextSection)
-        ? ""
-        : section.nextSection,
-      fields: (section.fields || []).map((field) =>
-        field.id === sourceFieldId
-          ? {
-              ...field,
-              routes: [],
-              conditionalSections: isConditionalDropdown(field)
-                ? savedGeneratedPages
-                : undefined,
-            }
-          : {
-              ...field,
-              routes: (field.routes || []).filter(
-                (route) => !removedIds.has(route.goToSection)
-              ),
-            }
-      ),
-    }));
-  }
-
-  const options = (sourceField.options || [])
-    .map((option) => String(option).trim())
-    .filter(Boolean);
-
-  const conditionalOptions = options.filter(
-    (option) => !isOtherOption(option)
-  );
-
-  const usedIds = new Set(
-    baseSections.map((section) => section.id)
-  );
-
-  const generatedPages = conditionalOptions.map((option) => {
-    const optionKey = normalizeOption(option);
-
-    const existingPage = existingPagesByOption.get(optionKey);
-
-    const title = option;
-
-    const id =
-      existingPage?.id ||
-      createSectionId(title, usedIds);
-
-    usedIds.add(id);
-
-    return {
-      id,
-      title,
-      description: existingPage?.description || "",
-      nextSection: SUBMIT,
-      fields: existingPage?.fields || [],
-
-      // Internal metadata.
-      generatedByFieldId: sourceFieldId,
-      generatedForOption: option,
-    };
-  });
-
-  // Connect each option to a destination.
-  // Default: its own generated section ("Other" submits the form).
-  // If the admin picked a destination for the option, that wins.
-  const validIds = new Set([
-    ...baseSections.map((section) => section.id),
-    ...generatedPages.map((page) => page.id),
-    SUBMIT,
-  ]);
-
-  const routes = options
-    .map((option) => {
-      const generated = generatedPages.find(
-        (page) =>
-          normalizeOption(page.generatedForOption) === normalizeOption(option)
-      );
-
-      const saved = sourceField.optionDestinations?.[normalizeOption(option)];
-
-      const goToSection =
-        saved !== undefined && (saved === "" || validIds.has(saved))
-          ? saved
-          : generated
-            ? generated.id
-            : SUBMIT;
-
-      return goToSection ? { option, goToSection } : null;
-    })
-    .filter(Boolean);
-
-  const updatedSourceSection = {
-    ...sourceSection,
-
-    fields: sourceSection.fields.map((field, index) =>
-      index === sourceFieldIndex
-        ? {
-            ...field,
-            routes,
-            conditionalSections: undefined,
-          }
-        : field
-    ),
+  const isValidForwardTarget = (target, fromIndex) => {
+    if (!target) return false;
+    if (target === SUBMIT_DESTINATION) return true;
+    const toIndex = indexById.get(target);
+    return toIndex !== undefined && toIndex > fromIndex;
   };
 
-  const updatedSections = [...baseSections];
+  return sections.map((section, sectionIndex) => ({
+    ...section,
+    nextSection: isValidForwardTarget(section.nextSection, sectionIndex)
+      ? section.nextSection
+      : "",
+    fields: (section.fields || []).map((field) => {
+      if (!Array.isArray(field.routes) || field.routes.length === 0) {
+        return field;
+      }
 
-  updatedSections[sourceSectionIndex] = updatedSourceSection;
+      const validRoutes = field.routes.filter((route) =>
+        isValidForwardTarget(route?.goToSection, sectionIndex)
+      );
 
-  // Keep the generated sections immediately after their Dropdown section.
-  updatedSections.splice(
-    sourceSectionIndex + 1,
-    0,
-    ...generatedPages
-  );
-
-  return updatedSections;
+      return {
+        ...field,
+        routes: validRoutes,
+      };
+    }),
+  }));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -285,9 +122,7 @@ export function useCreateForm() {
     [sections]
   );
 
-  const fieldCount = sections
-    .filter((section) => !section.generatedByFieldId)
-    .reduce((total, section) => total + (section.fields || []).length, 0);
+  const fieldCount = fieldsList.length;
 
   const updateField = useCallback((key, value) => {
     setFormData((prev) => ({
@@ -302,7 +137,7 @@ export function useCreateForm() {
 
   const addSection = useCallback(() => {
     setSections((prev) => {
-      const title = `Page ${prev.length + 1}`;
+      const title = `Section ${prev.length + 1}`;
 
       return [
         ...prev,
@@ -334,49 +169,60 @@ export function useCreateForm() {
     );
   }, []);
 
+  const duplicateSectionAt = useCallback((sectionIndex) => {
+    setSections((prev) => {
+      const source = prev[sectionIndex];
+      if (!source) return prev;
+
+      const baseTitle = (source.title || `Section ${sectionIndex + 1}`).trim();
+      const copyTitle = `${baseTitle} (Copy)`;
+      const newId = createSectionId(
+        copyTitle,
+        prev.map((item) => item.id)
+      );
+
+      const copiedFields = (source.fields || [])
+        .filter((field) => !isIdentityField(field))
+        .map((field) => ({
+          ...field,
+          id: crypto.randomUUID(),
+          label: field.label ? `${field.label} (Copy)` : "",
+          options: field.options ? [...field.options] : undefined,
+          conditionalLogicEnabled: false,
+          routes: [],
+        }));
+
+      const next = [...prev];
+      next.splice(sectionIndex + 1, 0, {
+        id: newId,
+        title: copyTitle,
+        description: source.description || "",
+        nextSection: "",
+        fields: copiedFields,
+      });
+
+      return sanitizeSectionNavigation(next);
+    });
+  }, []);
+
   const removeSectionAt = useCallback((sectionIndex) => {
     setSections((prev) => {
       if (prev.length <= 1 || sectionIndex === 0) {
         return prev;
       }
 
-      const removedSection = prev[sectionIndex];
-
-      // Generated sections are managed by their Dropdown.
-      if (removedSection?.generatedByFieldId) {
-        return prev;
-      }
-
-      const removedId = removedSection?.id;
-
-      const updated = prev.filter(
-        (_, index) => index !== sectionIndex
-      );
-
-      return updated.map((section) => ({
-        ...section,
-
-        nextSection:
-          section.nextSection === removedId
-            ? ""
-            : section.nextSection,
-
-        fields: (section.fields || []).map((field) => ({
-          ...field,
-          routes: (field.routes || []).filter(
-            (route) => route.goToSection !== removedId
-          ),
-        })),
-      }));
+      const updated = prev.filter((_, index) => index !== sectionIndex);
+      return sanitizeSectionNavigation(updated);
     });
   }, []);
 
   const moveSection = useCallback((from, to) => {
     setSections((prev) => {
+      // Section 1 holds Full Name and Email and must stay first.
       if (
         from === to ||
-        from < 0 ||
-        to < 0 ||
+        from <= 0 ||
+        to <= 0 ||
         from >= prev.length ||
         to >= prev.length
       ) {
@@ -385,10 +231,9 @@ export function useCreateForm() {
 
       const updated = [...prev];
       const [moved] = updated.splice(from, 1);
-
       updated.splice(to, 0, moved);
 
-      return updated;
+      return sanitizeSectionNavigation(updated);
     });
   }, []);
 
@@ -397,208 +242,167 @@ export function useCreateForm() {
   /* ---------------------------------------------------------------------- */
 
   const addField = useCallback((sectionIndex, field = {}) => {
-    setSections((prev) => {
-      const updated = prev.map((section, index) => {
+    const newId = field.id || crypto.randomUUID();
+
+    setSections((prev) =>
+      prev.map((section, index) => {
         if (index !== sectionIndex) {
           return section;
         }
 
         const newField = {
-          id: crypto.randomUUID(),
+          id: newId,
           label: "",
           type: "TextInput",
           required: false,
           ...field,
         };
 
-        if (newField.type === "Dropdown") {
-          newField.conditionalLogicEnabled =
-            field.conditionalLogicEnabled !== false;
-        }
-
         if (isOptionsType(newField.type)) {
-          const initialOptions = newField.options?.length
-            ? newField.options
+          newField.options = newField.options?.length
+            ? [...newField.options]
             : ["Option 1"];
-
-          newField.options =
-            newField.type === "Dropdown"
-              ? initialOptions
-              : withOtherOption(initialOptions);
-
-          newField.routes = newField.routes || [];
+          newField.conditionalLogicEnabled = Boolean(
+            field.conditionalLogicEnabled
+          );
+          newField.routes = Array.isArray(field.routes) ? field.routes : [];
+        } else {
+          newField.options = undefined;
+          newField.conditionalLogicEnabled = false;
+          newField.routes = [];
         }
 
         return {
           ...section,
           fields: [...section.fields, newField],
         };
-      });
+      })
+    );
 
-      const addedField = updated[sectionIndex]?.fields?.at(-1);
+    return newId;
+  }, []);
 
-      if (isConditionalDropdown(addedField)) {
-        return syncConditionalSections(
-          updated,
-          addedField.id
-        );
-      }
+  const updateFieldAt = useCallback((sectionIndex, fieldIndex, patch) => {
+    setSections((prev) =>
+      prev.map((section, sIndex) => {
+        if (sIndex !== sectionIndex) {
+          return section;
+        }
 
-      return updated;
+        const current = section.fields[fieldIndex];
+        if (!current) {
+          return section;
+        }
+
+        const next = isIdentityField(current)
+          ? {
+              ...current,
+              ...patch,
+              label: current.label,
+              type: current.type,
+              required: true,
+              conditionalLogicEnabled: false,
+              routes: [],
+            }
+          : {
+              ...current,
+              ...patch,
+            };
+
+        if (!isOptionsType(next.type)) {
+          next.options = undefined;
+          next.conditionalLogicEnabled = false;
+          next.routes = [];
+        } else if (entersOptionsType(current.type, next.type)) {
+          next.options = next.options?.length ? next.options : ["Option 1"];
+          next.conditionalLogicEnabled = Boolean(
+            patch.conditionalLogicEnabled
+          );
+          next.routes = [];
+        } else {
+          next.options = Array.isArray(next.options)
+            ? next.options
+            : ["Option 1"];
+          if (patch.conditionalLogicEnabled === false) {
+            next.routes = [];
+          } else {
+            next.routes = Array.isArray(next.routes) ? next.routes : [];
+          }
+        }
+
+        // Only one field per section may control section-based navigation.
+        const enablingRouting =
+          patch.conditionalLogicEnabled === true && isOptionsType(next.type);
+
+        const updatedFields = section.fields.map((item, idx) => {
+          if (idx === fieldIndex) return next;
+          if (enablingRouting && item.conditionalLogicEnabled) {
+            return {
+              ...item,
+              conditionalLogicEnabled: false,
+              routes: [],
+            };
+          }
+          return item;
+        });
+
+        return {
+          ...section,
+          fields: updatedFields,
+        };
+      })
+    );
+  }, []);
+
+  const removeFieldAt = useCallback((sectionIndex, fieldIndex) => {
+    setSections((prev) => {
+      const section = prev[sectionIndex];
+      if (!section) return prev;
+
+      const field = section.fields[fieldIndex];
+      if (!field || isIdentityField(field)) return prev;
+
+      return prev.map((item, index) =>
+        index === sectionIndex
+          ? {
+              ...item,
+              fields: item.fields.filter(
+                (_, position) => position !== fieldIndex
+              ),
+            }
+          : item
+      );
     });
   }, []);
 
-  const updateFieldAt = useCallback(
-    (sectionIndex, fieldIndex, patch) => {
-      setSections((prev) => {
-        const updatedSections = prev.map((section, sIndex) => {
-          if (sIndex !== sectionIndex) {
-            return section;
-          }
-
-          const current = section.fields[fieldIndex];
-
-          if (!current) {
-            return section;
-          }
-
-          const updatedFields = [...section.fields];
-
-          const next = isIdentityField(current)
-            ? {
-                ...current,
-                ...patch,
-                label: current.label,
-                type: current.type,
-                required: true,
-              }
-            : {
-                ...current,
-                ...patch,
-              };
-
-          if (next.type === "Dropdown" && current.type !== "Dropdown") {
-            next.conditionalLogicEnabled = true;
-          }
-
-          if (!isOptionsType(next.type)) {
-            updatedFields[fieldIndex] = {
-              ...next,
-              options: undefined,
-              routes: [],
-            };
-          } else if (entersOptionsType(current.type, next.type)) {
-            updatedFields[fieldIndex] = {
-              ...next,
-              options:
-                next.type === "Dropdown"
-                  ? (next.options?.length ? next.options : ["Option 1"])
-                  : withOtherOption(next.options),
-              routes: [],
-            };
-          } else {
-            const currentOptions = next.options || ["Option 1"];
-            updatedFields[fieldIndex] = {
-              ...next,
-              options:
-                next.type === "Dropdown"
-                  ? currentOptions
-                  : withOtherOption(currentOptions),
-              routes: next.routes || [],
-            };
-          }
-
-          return {
-            ...section,
-            fields: updatedFields,
-          };
-        });
-
-        const updatedField =
-          updatedSections[sectionIndex]?.fields?.[fieldIndex];
-
-        if (updatedField?.id) {
-          return syncConditionalSections(
-            updatedSections,
-            updatedField.id
-          );
+  const moveField = useCallback((sectionIndex, from, to) => {
+    setSections((prev) =>
+      prev.map((section, sIndex) => {
+        if (sIndex !== sectionIndex) {
+          return section;
         }
 
-        return updatedSections;
-      });
-    },
-    []
-  );
-
-  const removeFieldAt = useCallback(
-    (sectionIndex, fieldIndex) => {
-      setSections((prev) => {
-        const section = prev[sectionIndex];
-
-        if (!section) {
-          return prev;
+        if (
+          from === to ||
+          from < 0 ||
+          to < 0 ||
+          from >= section.fields.length ||
+          to >= section.fields.length
+        ) {
+          return section;
         }
 
-        const field = section.fields[fieldIndex];
+        const updated = [...section.fields];
+        const [moved] = updated.splice(from, 1);
+        updated.splice(to, 0, moved);
 
-        if (!field || isIdentityField(field)) {
-          return prev;
-        }
-
-        const updated = prev.map((item, index) =>
-          index === sectionIndex
-            ? {
-                ...item,
-                fields: item.fields.filter(
-                  (_, position) => position !== fieldIndex
-                ),
-              }
-            : item
-        );
-
-        // Synchronize generated sections when their source field is removed.
-        if (isConditionalDropdown(field)) {
-          return syncConditionalSections(updated, field.id);
-        }
-
-        return updated;
-      });
-    },
-    []
-  );
-
-  const moveField = useCallback(
-    (sectionIndex, from, to) => {
-      setSections((prev) =>
-        prev.map((section, sIndex) => {
-          if (sIndex !== sectionIndex) {
-            return section;
-          }
-
-          if (
-            from === to ||
-            from < 0 ||
-            to < 0 ||
-            from >= section.fields.length ||
-            to >= section.fields.length
-          ) {
-            return section;
-          }
-
-          const updated = [...section.fields];
-          const [moved] = updated.splice(from, 1);
-
-          updated.splice(to, 0, moved);
-
-          return {
-            ...section,
-            fields: updated,
-          };
-        })
-      );
-    },
-    []
-  );
+        return {
+          ...section,
+          fields: updated,
+        };
+      })
+    );
+  }, []);
 
   /* ---------------------------------------------------------------------- */
   /*                                Validation                              */
@@ -626,12 +430,8 @@ export function useCreateForm() {
     }
 
     if (formData.startDate && formData.endDate) {
-      if (
-        new Date(formData.endDate) <
-        new Date(formData.startDate)
-      ) {
-        newErrors.endDate =
-          "End date cannot be before start date";
+      if (new Date(formData.endDate) < new Date(formData.startDate)) {
+        newErrors.endDate = "End date cannot be before start date";
       }
     }
 
@@ -644,7 +444,7 @@ export function useCreateForm() {
     }
 
     if (sections.length === 0) {
-      newErrors.sections = "Add at least one page";
+      newErrors.sections = "Add at least one section";
 
       return {
         ...newErrors,
@@ -659,31 +459,26 @@ export function useCreateForm() {
     sections.forEach((section, sectionIndex) => {
       const sectionProblems = [];
 
-      if (!section.title.trim()) {
-        sectionProblems.push("Page title is required");
+      if (!String(section.title || "").trim()) {
+        sectionProblems.push("Section title is required");
       }
 
       if (
         !section.id ||
         !SECTION_ID_RE.test(section.id) ||
-        section.id === SUBMIT
+        section.id === SUBMIT_DESTINATION
       ) {
-        sectionProblems.push("Invalid page ID");
+        sectionProblems.push("Invalid section ID");
       }
 
       if (sectionIds.has(section.id)) {
-        sectionProblems.push("Page IDs must be unique");
+        sectionProblems.push("Section IDs must be unique");
       }
 
       sectionIds.add(section.id);
 
-      if (
-        !Array.isArray(section.fields) ||
-        section.fields.length === 0
-      ) {
-        sectionProblems.push(
-          "Add at least one field to this section"
-        );
+      if (!Array.isArray(section.fields) || section.fields.length === 0) {
+        sectionProblems.push("Add at least one question to this section");
       }
 
       if (section.nextSection) {
@@ -692,11 +487,11 @@ export function useCreateForm() {
         );
 
         if (
-          section.nextSection !== SUBMIT &&
+          section.nextSection !== SUBMIT_DESTINATION &&
           (targetIndex === -1 || targetIndex <= sectionIndex)
         ) {
           sectionProblems.push(
-            "Default destination must be a later section or Submit"
+            "Default destination must be a later section or Submit form"
           );
         }
       }
@@ -711,14 +506,12 @@ export function useCreateForm() {
         }
 
         if (!label) {
-          fieldErrors[sectionIndex][fieldIndex] =
-            "Field label is required";
+          fieldErrors[sectionIndex][fieldIndex] = "Field label is required";
           return;
         }
 
         if (!ALLOWED_TYPES.includes(field.type)) {
-          fieldErrors[sectionIndex][fieldIndex] =
-            "Choose a valid field type";
+          fieldErrors[sectionIndex][fieldIndex] = "Choose a valid field type";
           return;
         }
 
@@ -735,10 +528,8 @@ export function useCreateForm() {
             "Duplicates an earlier field label";
 
           const previous = fieldIds.get(generatedId);
-
-          fieldErrors[previous.sectionIndex][
-            previous.fieldIndex
-          ] = "This field label is duplicated";
+          fieldErrors[previous.sectionIndex][previous.fieldIndex] =
+            "This field label is duplicated";
         } else {
           fieldIds.set(generatedId, {
             sectionIndex,
@@ -746,47 +537,49 @@ export function useCreateForm() {
           });
         }
 
-        if (isOptionsType(field.type)) {
-          const options = (field.options || [])
-            .map((option) => String(option).trim())
-            .filter(Boolean);
+        const trimmedOptions = isOptionsType(field.type)
+          ? (field.options || [])
+              .map((option) => String(option).trim())
+              .filter(Boolean)
+          : [];
 
-          if (options.length === 0) {
-            fieldErrors[sectionIndex][fieldIndex] =
-              "Add at least one option";
+        if (isOptionsType(field.type)) {
+          if (trimmedOptions.length === 0) {
+            fieldErrors[sectionIndex][fieldIndex] = "Add at least one option";
           } else if (
-            new Set(options.map(normalizeOption)).size !==
-            options.length
+            new Set(trimmedOptions.map(normalizeOption)).size !==
+            trimmedOptions.length
           ) {
-            fieldErrors[sectionIndex][fieldIndex] =
-              "Options must be unique";
+            fieldErrors[sectionIndex][fieldIndex] = "Options must be unique";
           }
         }
 
-        const routes = field.routes || [];
+        const activeRoutes = field.conditionalLogicEnabled
+          ? (field.routes || []).filter(
+              (route) => String(route?.option || "").trim() && route?.goToSection
+            )
+          : [];
 
-        if (routes.length > 0) {
+        if (activeRoutes.length > 0) {
           routingFieldCount++;
 
-          if (!["Dropdown", "Checkbox"].includes(field.type)) {
+          if (!isOptionsType(field.type)) {
             fieldErrors[sectionIndex][fieldIndex] =
               "Only Dropdown and Checkbox fields can have routes";
           }
 
+          const trimmedOptionSet = new Set(trimmedOptions);
           const seenOptions = new Set();
 
-          routes.forEach((route) => {
-            if (
-              !route.option ||
-              !(field.options || []).includes(route.option)
-            ) {
+          activeRoutes.forEach((route) => {
+            const optionValue = String(route.option || "").trim();
+
+            if (!optionValue || !trimmedOptionSet.has(optionValue)) {
               fieldErrors[sectionIndex][fieldIndex] =
                 "Each route must use an existing option";
             }
 
-            const normalizedRouteOption = normalizeOption(
-              route.option
-            );
+            const normalizedRouteOption = normalizeOption(optionValue);
 
             if (seenOptions.has(normalizedRouteOption)) {
               fieldErrors[sectionIndex][fieldIndex] =
@@ -796,18 +589,13 @@ export function useCreateForm() {
             seenOptions.add(normalizedRouteOption);
 
             const targetIndex =
-              route.goToSection === SUBMIT
+              route.goToSection === SUBMIT_DESTINATION
                 ? sections.length
-                : sections.findIndex(
-                    (item) => item.id === route.goToSection
-                  );
+                : sections.findIndex((item) => item.id === route.goToSection);
 
-            if (
-              targetIndex === -1 ||
-              targetIndex <= sectionIndex
-            ) {
+            if (targetIndex === -1 || targetIndex <= sectionIndex) {
               fieldErrors[sectionIndex][fieldIndex] =
-                "Route destination must be a later section or Submit";
+                "Route destination must be a later section or Submit form";
             }
           });
         }
@@ -815,22 +603,19 @@ export function useCreateForm() {
 
       if (routingFieldCount > 1) {
         sectionProblems.push(
-          "Only one field per section can control navigation"
+          "Only one question per section can control section navigation"
         );
       }
 
       if (sectionProblems.length > 0) {
-        sectionErrors[sectionIndex] =
-          sectionProblems.join(". ");
+        sectionErrors[sectionIndex] = sectionProblems.join(". ");
       }
     });
 
-    const hasIdentityFields = ["Full Name", "Email"].every(
-      (label) =>
-        sections[0]?.fields.some(
-          (field) =>
-            isIdentityField(field) && field.label === label
-        )
+    const hasIdentityFields = ["Full Name", "Email"].every((label) =>
+      sections[0]?.fields.some(
+        (field) => isIdentityField(field) && field.label === label
+      )
     );
 
     if (!hasIdentityFields) {
@@ -839,9 +624,7 @@ export function useCreateForm() {
     }
 
     Object.keys(fieldErrors).forEach((sectionIndex) => {
-      if (
-        Object.keys(fieldErrors[sectionIndex]).length === 0
-      ) {
+      if (Object.keys(fieldErrors[sectionIndex]).length === 0) {
         delete fieldErrors[sectionIndex];
       }
     });
@@ -858,12 +641,14 @@ export function useCreateForm() {
   /* ---------------------------------------------------------------------- */
 
   const buildPayload = useCallback(() => {
+    const cleanSections = sanitizeSectionNavigation(sections);
+
     const payload = {
       title: formData.title.trim(),
       type: formData.type.trim(),
       requiresLogin: Boolean(formData.requiresLogin),
 
-      sections: sections.map((section) => {
+      sections: cleanSections.map((section) => {
         const sectionPayload = {
           id: section.id,
           title: section.title.trim(),
@@ -878,16 +663,38 @@ export function useCreateForm() {
             };
 
             if (isOptionsType(field.type)) {
-              fieldPayload.options = (field.options || [])
+              const trimmedOptions = (field.options || [])
                 .map((option) => String(option).trim())
                 .filter(Boolean);
-            }
 
-            if (field.routes?.length) {
-              fieldPayload.routes = field.routes.map((route) => ({
-                option: route.option,
-                goToSection: route.goToSection,
-              }));
+              fieldPayload.options = trimmedOptions;
+
+              if (field.conditionalLogicEnabled && field.routes?.length) {
+                const optionSet = new Set(trimmedOptions);
+                const seen = new Set();
+
+                const cleanRoutes = field.routes
+                  .map((route) => ({
+                    option: String(route?.option || "").trim(),
+                    goToSection: String(route?.goToSection || "").trim(),
+                  }))
+                  .filter((route) => {
+                    if (
+                      !route.option ||
+                      !route.goToSection ||
+                      !optionSet.has(route.option) ||
+                      seen.has(route.option)
+                    ) {
+                      return false;
+                    }
+                    seen.add(route.option);
+                    return true;
+                  });
+
+                if (cleanRoutes.length > 0) {
+                  fieldPayload.routes = cleanRoutes;
+                }
+              }
             }
 
             return fieldPayload;
@@ -895,8 +702,7 @@ export function useCreateForm() {
         };
 
         if (section.description?.trim()) {
-          sectionPayload.description =
-            section.description.trim();
+          sectionPayload.description = section.description.trim();
         }
 
         if (section.nextSection) {
@@ -906,9 +712,7 @@ export function useCreateForm() {
         return sectionPayload;
       }),
 
-      sendEmailOnSubmission: Boolean(
-        formData.sendEmailOnSubmission
-      ),
+      sendEmailOnSubmission: Boolean(formData.sendEmailOnSubmission),
     };
 
     if (formData.description.trim()) {
@@ -916,9 +720,7 @@ export function useCreateForm() {
     }
 
     if (formData.startDate) {
-      payload.startDate = new Date(
-        formData.startDate
-      ).toISOString();
+      payload.startDate = new Date(formData.startDate).toISOString();
     }
 
     if (formData.endDate) {
@@ -928,17 +730,14 @@ export function useCreateForm() {
     }
 
     if (formData.maxSubmissions !== "") {
-      payload.maxSubmissions = Number(
-        formData.maxSubmissions
-      );
+      payload.maxSubmissions = Number(formData.maxSubmissions);
     }
 
     if (formData.sendEmailOnSubmission) {
       payload.submissionEmailSubject =
         formData.submissionEmailSubject.trim();
 
-      payload.submissionEmailBody =
-        formData.submissionEmailBody.trim();
+      payload.submissionEmailBody = formData.submissionEmailBody.trim();
     }
 
     return payload;
@@ -960,11 +759,10 @@ export function useCreateForm() {
 
     const validationErrors = validate();
 
-    const hasErrors = Object.entries(validationErrors).some(
-      ([key, value]) =>
-        key === "fieldErrors" || key === "sectionErrors"
-          ? Object.keys(value || {}).length > 0
-          : Boolean(value)
+    const hasErrors = Object.entries(validationErrors).some(([key, value]) =>
+      key === "fieldErrors" || key === "sectionErrors"
+        ? Object.keys(value || {}).length > 0
+        : Boolean(value)
     );
 
     if (hasErrors) {
@@ -976,8 +774,6 @@ export function useCreateForm() {
 
     try {
       const payload = buildPayload();
-
-  
 
       await api.post("/form", payload);
 
@@ -999,14 +795,12 @@ export function useCreateForm() {
       if (data.errors && typeof data.errors === "object") {
         setErrors({
           general:
-            serverMsg ||
-            "Validation failed. Please check your inputs.",
+            serverMsg || "Validation failed. Please check your inputs.",
         });
       } else if (status === 401 || status === 403) {
         setErrors({
           general:
-            serverMsg ||
-            "You are not authorized to perform this action.",
+            serverMsg || "You are not authorized to perform this action.",
         });
       } else {
         setErrors({
@@ -1032,6 +826,7 @@ export function useCreateForm() {
 
     addSection,
     updateSectionAt,
+    duplicateSectionAt,
     removeSectionAt,
     moveSection,
 

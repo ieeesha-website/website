@@ -162,7 +162,10 @@ export default function FormSubmissionPage() {
   );
 
   const currentSection = sections[activeSectionIndex] || null;
-  const currentFields = currentSection?.fields || [];
+  const currentFields = useMemo(
+    () => currentSection?.fields || [],
+    [currentSection]
+  );
 
   // Prefill identity fields for signed-in members.
   const answers = useMemo(
@@ -195,30 +198,56 @@ export default function FormSubmissionPage() {
   }, [currentSection, visitedSectionIds]);
 
   // Determine where the current page should go.
-  // A matching field route takes priority over section.nextSection.
+  // Matches backend sectionFlow.js: choice routes in option order take priority
+  // over section.nextSection, which takes priority over sequential order.
   const nextDestination = useMemo(() => {
     if (!currentSection) return SUBMIT_DESTINATION;
 
-    const routingField = currentFields.find(
-      (field) => Array.isArray(field.routes) && field.routes.length > 0
-    );
+    const resolveTarget = (candidate) => {
+      if (!candidate) return null;
+      if (candidate === SUBMIT_DESTINATION) return SUBMIT_DESTINATION;
+      const targetIndex = sections.findIndex((s) => s.id === candidate);
+      return targetIndex > activeSectionIndex ? candidate : null;
+    };
 
-    if (routingField) {
-      const selectedValue = answers[routingField.id];
+    let routeDestination = null;
 
-      const matchingRoute = routingField.routes.find((route) =>
-        Array.isArray(selectedValue)
-          ? selectedValue.includes(route.option)
-          : selectedValue === route.option
-      );
+    for (const field of currentFields) {
+      const routes = Array.isArray(field.routes) ? field.routes : [];
+      if (routes.length === 0) continue;
 
-      if (matchingRoute?.goToSection) {
-        return matchingRoute.goToSection;
+      const selectedValue = answers[field.id];
+      if (
+        selectedValue === undefined ||
+        selectedValue === null ||
+        selectedValue === ""
+      ) {
+        continue;
       }
+
+      const selected = Array.isArray(selectedValue)
+        ? selectedValue
+        : [selectedValue];
+
+      const orderedOptions = Array.isArray(field.options) && field.options.length
+        ? field.options
+        : routes.map((r) => r.option);
+
+      for (const opt of orderedOptions) {
+        if (!selected.includes(opt)) continue;
+        const match = routes.find((r) => r?.option === opt);
+        if (match?.goToSection) {
+          routeDestination = resolveTarget(match.goToSection);
+          if (routeDestination) break;
+        }
+      }
+
+      if (routeDestination) break;
     }
 
     return (
-      currentSection.nextSection ||
+      routeDestination ||
+      resolveTarget(currentSection.nextSection) ||
       sections[activeSectionIndex + 1]?.id ||
       SUBMIT_DESTINATION
     );
@@ -423,6 +452,7 @@ export default function FormSubmissionPage() {
     // Add the destination to the user's actual path.
     setVisitedSectionIds([...pathSoFar, nextDestination]);
     setActiveSectionIndex(nextIndex);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   // Navigate back along the path the member actually followed.
@@ -451,6 +481,7 @@ export default function FormSubmissionPage() {
 
       setActiveSectionIndex(previousIndex);
       setErrors({});
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
 

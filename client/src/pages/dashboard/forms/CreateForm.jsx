@@ -2,7 +2,6 @@ import React, { useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
-  X,
   GripVertical,
   Check,
   Trash2,
@@ -11,9 +10,12 @@ import {
   Lock,
   Sparkles,
   Eye,
-  GitBranch,
   MoreVertical,
   Plus,
+  ChevronDown,
+  Copy,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 
 import { useCreateForm } from "../../../hooks/dashboard/forms/useCreateForm";
@@ -75,8 +77,11 @@ const isChoiceType = (type) => type === "Dropdown" || type === "Checkbox";
 
 const normalize = (value) => String(value || "").trim().toLowerCase();
 
-const INPUT_CLASS =
-  "w-full h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2.5 text-[11px] text-foreground focus:outline-none focus:border-primary";
+const FIELD_INPUT_CLASS =
+  "w-full h-[30px] rounded-[5px] border border-gray-200 dark:border-[#222938] bg-white dark:bg-[#121929] px-2.5 text-[11px] text-foreground dark:text-[#e8eaf0] placeholder:text-muted/60 focus:outline-none focus:border-[#0096ff] transition-colors";
+
+const FIELD_SELECT_CLASS =
+  "w-full h-[30px] appearance-none rounded-[5px] border border-gray-200 dark:border-[#202738] bg-white dark:bg-[#121929] pl-2.5 pr-7 text-[11px] text-foreground dark:text-[#e8eaf0] focus:outline-none focus:border-[#0096ff] transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
 
 /* -------------------------------------------------------------------------- */
 /*                                  Field Row                                 */
@@ -87,6 +92,9 @@ function FieldRow({
   sectionIndex,
   index,
   sections,
+  isExpanded,
+  onToggleExpand,
+  otherRoutingFieldLabel,
   updateFieldAt,
   removeFieldAt,
   dragIndex,
@@ -94,10 +102,10 @@ function FieldRow({
   moveField,
   error,
 }) {
-  const hasOptions = isChoiceType(field.type);
-  const isDropdown = field.type === "Dropdown";
+  const isChoice = isChoiceType(field.type);
   const locked = isIdentityField(field);
-  const conditionalOn = field.conditionalLogicEnabled !== false;
+  const routingOn = isChoice && Boolean(field.conditionalLogicEnabled);
+  const expanded = isChoice && (isExpanded || routingOn || Boolean(error));
   const [menuOpen, setMenuOpen] = useState(false);
 
   const isDragging =
@@ -110,205 +118,242 @@ function FieldRow({
     const options = [...(field.options || [])];
     const oldValue = options[optionIndex];
     options[optionIndex] = value;
-    const routes = (field.routes || []).map((route) =>
-      route.option === oldValue ? { ...route, option: value } : route
-    );
 
-    // Keep the chosen destination attached to the renamed option.
-    const optionDestinations = { ...(field.optionDestinations || {}) };
-    const oldKey = normalize(oldValue);
-    const newKey = normalize(value);
-    if (oldKey !== newKey && oldKey in optionDestinations) {
-      optionDestinations[newKey] = optionDestinations[oldKey];
-      delete optionDestinations[oldKey];
-    }
+    const oldTrimmed = String(oldValue || "").trim();
+    const newTrimmed = String(value || "").trim();
 
-    update({ options, routes, optionDestinations });
+    const routes = (field.routes || [])
+      .map((route) => {
+        const routeOpt = String(route.option || "").trim();
+        if (routeOpt === oldTrimmed) {
+          return newTrimmed ? { ...route, option: value } : null;
+        }
+        return route;
+      })
+      .filter(Boolean);
+
+    update({ options, routes });
   };
 
   const addOption = () => update({ options: [...(field.options || []), ""] });
 
   const removeOption = (optionIndex) => {
-    const removedOption = field.options[optionIndex];
-    const optionDestinations = { ...(field.optionDestinations || {}) };
-    delete optionDestinations[normalize(removedOption)];
+    const removedOption = String(field.options?.[optionIndex] || "").trim();
 
     update({
-      options: field.options.filter((_, position) => position !== optionIndex),
-      routes: (field.routes || []).filter((route) => route.option !== removedOption),
-      optionDestinations,
+      options: (field.options || []).filter(
+        (_, position) => position !== optionIndex
+      ),
+      routes: (field.routes || []).filter(
+        (route) => String(route.option || "").trim() !== removedOption
+      ),
     });
   };
 
-  // Where a Dropdown option sends the user ("" = continue to next section).
-  const setDestination = (option, destination) =>
-    update({
-      optionDestinations: {
-        ...(field.optionDestinations || {}),
-        [normalize(option)]: destination,
-      },
-    });
-
   const updateRoute = (option, destination) => {
-    const routes = (field.routes || []).filter((route) => route.option !== option);
-    if (destination) routes.push({ option, goToSection: destination });
+    const trimmed = String(option || "").trim();
+    const routes = (field.routes || []).filter(
+      (route) => normalize(route.option) !== normalize(trimmed)
+    );
+    if (destination && trimmed) {
+      routes.push({ option: trimmed, goToSection: destination });
+    }
     update({ routes });
   };
 
-  const routeForOption = (option) =>
-    (field.routes || []).find((route) => route.option === option)?.goToSection || "";
+  const routeForOption = (option) => {
+    const key = normalize(option);
+    if (!key) return "";
+    return (
+      (field.routes || []).find((route) => normalize(route.option) === key)
+        ?.goToSection || ""
+    );
+  };
 
   const handleTypeChange = (type) => {
     if (!isChoiceType(type)) {
-      update({ type, options: undefined, routes: [] });
+      update({
+        type,
+        options: undefined,
+        routes: [],
+        conditionalLogicEnabled: false,
+      });
       return;
     }
-    update({ type, options: field.options?.length ? field.options : ["Option 1"], routes: [] });
+    const existing = field.options?.length ? field.options : ["Option 1"];
+    update({
+      type,
+      options: existing,
+      routes: field.routes || [],
+      conditionalLogicEnabled: Boolean(field.conditionalLogicEnabled),
+    });
+    if (!isExpanded) {
+      onToggleExpand(field.id, true);
+    }
   };
 
-  // Keep empty options visible while the user is typing; filtering them here
-  // unmounts the input immediately after Add Option.
+  const handleToggleRouting = () => {
+    setMenuOpen(false);
+
+    if (!routingOn && otherRoutingFieldLabel) {
+      toast.error(
+        `Only one question per section can control navigation. Disable it on "${otherRoutingFieldLabel}" first.`
+      );
+      return;
+    }
+
+    const nextEnabled = !routingOn;
+    update({
+      conditionalLogicEnabled: nextEnabled,
+      ...(nextEnabled ? {} : { routes: [] }),
+    });
+
+    if (nextEnabled) {
+      onToggleExpand(field.id, true);
+    }
+  };
+
   const visibleOptions = field.options || [];
+  const laterSections = sections
+    .map((section, idx) => ({ section, idx }))
+    .filter(({ idx }) => idx > sectionIndex);
 
   return (
     <div
       draggable={!locked}
-      onDragStart={() => setDragIndex({ sectionIndex, fieldIndex: index })}
+      onDragStart={() => {
+        if (!locked) setDragIndex({ sectionIndex, fieldIndex: index });
+      }}
       onDragOver={(event) => {
-        if (!dragIndex || dragIndex.sectionIndex !== sectionIndex || dragIndex.fieldIndex === index) return;
+        if (
+          locked ||
+          !dragIndex ||
+          dragIndex.sectionIndex !== sectionIndex ||
+          dragIndex.fieldIndex === index
+        ) {
+          return;
+        }
         event.preventDefault();
         moveField(sectionIndex, dragIndex.fieldIndex, index);
         setDragIndex({ sectionIndex, fieldIndex: index });
       }}
       onDragEnd={() => setDragIndex(null)}
-      className={`border-b transition-opacity ${error ? "border-red-300 dark:border-red-800/60 bg-red-50/40 dark:bg-red-950/20" : "border-gray-200 dark:border-[#222936]"} last:border-b-0 ${isDragging ? "opacity-40" : ""}`}
+      className={`border-b transition-colors last:border-b-0 ${
+        error
+          ? "border-red-300 dark:border-red-800/60 bg-red-50/40 dark:bg-red-950/20"
+          : "border-gray-200 dark:border-[#222938]"
+      } ${isDragging ? "opacity-40" : ""}`}
     >
-      <div className="flex flex-wrap sm:flex-nowrap items-start gap-2 px-3 py-2.5">
-        <div className="pt-2 text-muted shrink-0 cursor-grab">
-          <GripVertical size={13} />
+      {/* Main row */}
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 px-3 py-2.5">
+        {/* Col 1: Drag handle */}
+        <div
+          className={`w-[13px] shrink-0 flex items-center justify-center ${
+            locked
+              ? "text-muted/35 dark:text-[#444e63] cursor-default"
+              : "text-muted/70 dark:text-[#636d83] cursor-grab"
+          }`}
+        >
+          <GripVertical size={12} />
         </div>
 
-        <div className="flex-1 min-w-[130px]">
+        {/* Col 2: Question label input */}
+        <div className="flex-1 min-w-[140px]">
           <input
             value={field.label || ""}
             onChange={(event) => update({ label: event.target.value })}
-            placeholder="Field label"
+            onFocus={() => {
+              if (isChoice && !expanded) {
+                onToggleExpand(field.id, true);
+              }
+            }}
+            placeholder="Question label"
             readOnly={locked}
-            className={INPUT_CLASS}
+            className={`${FIELD_INPUT_CLASS} ${
+              locked ? "cursor-default opacity-90" : ""
+            }`}
           />
-
-          {/* Checkbox options */}
-          {field.type === "Checkbox" && (
-            <div className="mt-2 space-y-2">
-              {visibleOptions.map((option, optionIndex) => (
-                <div key={optionIndex} className="flex items-center gap-2">
-                  <input
-                    value={option}
-                    onChange={(event) => handleOptionChange(optionIndex, event.target.value)}
-                    placeholder={`Option ${optionIndex + 1}`}
-                    className={`flex-1 ${INPUT_CLASS}`}
-                  />
-                  <button type="button" onClick={() => removeOption(optionIndex)} aria-label="Remove option" className="text-muted hover:text-red-500">
-                    <X size={13} />
-                  </button>
-                </div>
-              ))}
-              <button type="button" onClick={addOption} className="text-[11px] font-medium text-primary">
-                + Add Option
-              </button>
-            </div>
-          )}
-
-          {/* Checkbox conditional logic */}
-          {field.type === "Checkbox" && (
-            <div className="mt-3 rounded-lg border border-gray-200 dark:border-[#273449] p-3">
-              <div className="flex items-center gap-2 mb-2">
-                <GitBranch size={13} className="text-primary" />
-                <span className="text-[11px] font-semibold text-foreground">Conditional Logic</span>
-              </div>
-              <p className="text-[10px] text-muted mb-2">Choose where each answer should take the user.</p>
-              {visibleOptions.map((option, optionIndex) => (
-                <div key={`${option}-${optionIndex}`} className="flex items-center gap-2 mb-2">
-                  <span className="flex-1 text-[11px] text-foreground">{option}</span>
-                  <select
-                    value={routeForOption(option)}
-                    onChange={(event) => updateRoute(option, event.target.value)}
-                    className="w-40 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 py-1.5 text-[11px] text-foreground"
-                  >
-                    <option value="">Default flow</option>
-                    {sections
-                      .slice(sectionIndex + 1)
-                      .filter((section) => !section.generatedByFieldId)
-                      .map((section) => (
-                        <option key={section.id} value={section.id}>
-                          {section.title || section.id}
-                        </option>
-                      ))}
-                    <option value={SUBMIT_DESTINATION}>Submit form</option>
-                  </select>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
 
-        <select
-          value={field.type}
-          onChange={(event) => handleTypeChange(event.target.value)}
-          disabled={locked}
-          className="w-[96px] h-8 shrink-0 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 text-[10px] text-foreground"
-        >
-          {FIELD_TYPE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+        {/* Col 3: Answer type select */}
+        <div className="relative w-[116px] shrink-0">
+          <select
+            value={field.type}
+            onChange={(event) => handleTypeChange(event.target.value)}
+            disabled={locked}
+            aria-label="Answer type"
+            className={`${FIELD_SELECT_CLASS} ${
+              locked ? "cursor-default opacity-90" : "cursor-pointer"
+            }`}
+          >
+            {FIELD_TYPE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            size={12}
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted dark:text-[#8a93a6]"
+          />
+        </div>
 
-        <div className="w-[46px] shrink-0 flex justify-center">
-          {!(isDropdown && conditionalOn) && (
+        {/* Col 4: Required state (Switch when expanded choice row, Pill badge otherwise) */}
+        <div className="w-[48px] shrink-0 flex items-center justify-center">
+          {expanded ? (
             <button
               type="button"
+              role="switch"
+              aria-checked={Boolean(field.required)}
+              aria-label="Required question"
+              title={field.required ? "Required" : "Optional"}
               onClick={() => update({ required: !field.required })}
+              className={`relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#0096ff]/40 ${
+                field.required
+                  ? "bg-[#0096ff]"
+                  : "bg-gray-300 dark:bg-[#2a3346]"
+              }`}
+            >
+              <span
+                className={`inline-block h-[16px] w-[16px] transform rounded-full bg-white shadow-sm transition-transform ${
+                  field.required ? "translate-x-[19px]" : "translate-x-[3px]"
+                }`}
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => !locked && update({ required: !field.required })}
               disabled={locked}
-              className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${field.required ? "bg-emerald-900/50 text-emerald-400" : "bg-gray-100 dark:bg-gray-800 text-gray-400"}`}
+              className={`inline-flex items-center justify-center h-[23px] px-2.5 rounded-[12px] border text-[10px] font-medium leading-none transition-colors ${
+                field.required
+                  ? "bg-emerald-500/15 dark:bg-[#17322e] border-emerald-500/30 dark:border-[#1c3b33] text-emerald-600 dark:text-[#35ce93]"
+                  : "bg-gray-100 dark:bg-[#202634] border-gray-200 dark:border-[#2a3346] text-gray-500 dark:text-[#8a93a6]"
+              } ${locked ? "cursor-default" : "cursor-pointer hover:opacity-85"}`}
             >
               {field.required ? "Yes" : "No"}
             </button>
           )}
         </div>
 
-        {/* Row actions: conditional-logic toggle (Dropdown only) + delete / lock */}
-        <div className="flex items-center gap-2 pt-1.5 shrink-0">
-          {isDropdown && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={conditionalOn}
-              aria-label="Go to section based on answer"
-              title="Go to section based on answer"
-              onClick={() => update({ conditionalLogicEnabled: !conditionalOn })}
-              className={`relative inline-flex h-[18px] w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${conditionalOn ? "bg-[#2563EB]" : "bg-gray-300 dark:bg-gray-600"}`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${conditionalOn ? "translate-x-[18px]" : "translate-x-[2px]"}`}
-              />
-            </button>
-          )}
-
+        {/* Col 5: Action column (Lock / More options menu for choice types / Trash) */}
+        <div className="w-[18px] shrink-0 flex items-center justify-center">
           {locked ? (
-            <span className="text-gray-500">
-              <Lock size={12} />
+            <span
+              className="text-muted dark:text-[#6b7489]"
+              title="Built-in required field"
+            >
+              <Lock size={13} />
             </span>
-          ) : isDropdown ? (
+          ) : isChoice ? (
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setMenuOpen((open) => !open)}
-                aria-label="Question options"
+                aria-label="More question options"
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                className="p-0.5 text-gray-500 hover:text-foreground"
+                className="p-0.5 rounded text-muted dark:text-[#8a93a6] hover:text-foreground dark:hover:text-[#e8eaf0] transition-colors"
               >
                 <MoreVertical size={15} />
               </button>
@@ -319,13 +364,43 @@ function FieldRow({
                     type="button"
                     aria-label="Close menu"
                     onClick={() => setMenuOpen(false)}
-                    className="fixed inset-0 z-10 cursor-default"
+                    className="fixed inset-0 z-20 cursor-default"
                   />
 
                   <div
                     role="menu"
-                    className="absolute right-0 top-full mt-1 z-20 min-w-[150px] rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] py-1 shadow-lg"
+                    className="absolute right-0 top-full mt-1.5 z-30 w-[235px] rounded-[7px] border border-gray-200 dark:border-[#222938] bg-white dark:bg-[#191f2d] p-1.5 shadow-xl"
                   >
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={routingOn}
+                      onClick={handleToggleRouting}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                    >
+                      <span className="w-3.5 shrink-0 text-[#0096ff]">
+                        {routingOn ? <Check size={12} /> : null}
+                      </span>
+                      <span>Go to section based on answer</span>
+                    </button>
+
+                    {!routingOn && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onToggleExpand(field.id, !expanded);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                      >
+                        <span className="w-3.5 shrink-0" />
+                        <span>{expanded ? "Collapse options" : "Edit options"}</span>
+                      </button>
+                    )}
+
+                    <div className="my-1 border-t border-gray-200 dark:border-[#222938]" />
+
                     <button
                       type="button"
                       role="menuitem"
@@ -333,9 +408,20 @@ function FieldRow({
                         setMenuOpen(false);
                         removeFieldAt(sectionIndex, index);
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                      className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
                     >
-                      <Trash2 size={13} /> Delete question
+                      <Trash2 size={12} className="shrink-0" />
+                      <span>Delete question</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-muted dark:text-[#8a93a6] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                    >
+                      <span className="w-3.5 shrink-0" />
+                      <span>Close menu</span>
                     </button>
                   </div>
                 </>
@@ -345,8 +431,8 @@ function FieldRow({
             <button
               type="button"
               onClick={() => removeFieldAt(sectionIndex, index)}
-              aria-label="Remove field"
-              className="text-gray-500 hover:text-red-500"
+              aria-label="Delete question"
+              className="text-muted dark:text-[#6b7489] hover:text-red-500 transition-colors"
             >
               <Trash2 size={13} />
             </button>
@@ -354,75 +440,95 @@ function FieldRow({
         </div>
       </div>
 
-      {/* Dropdown options + "Go to section based on answer" */}
-      {isDropdown && (
-        <div className="px-3 pb-3 pl-10">
-          {conditionalOn && (
-            <p className="text-[11px] font-semibold text-primary mb-2">
-              Go to section based on answer
-            </p>
-          )}
+      {/* Expanded Choice Options + Optional Answer-Based Section Routing */}
+      {expanded && (
+        <div className="pl-[34px] pr-[12px] pb-[12px]">
+          <div className="flex flex-col gap-2">
+            {routingOn && (
+              <p className="text-[11px] font-medium text-[#0096ff] leading-[15px]">
+                Go to section based on answer
+              </p>
+            )}
 
-          <div className="space-y-2">
-            {visibleOptions.map((option, optionIndex) => {
-              return (
-                <div key={`${field.id}-option-${optionIndex}`} className="flex items-center gap-2">
-                  <span className="w-4 text-right text-[11px] text-muted shrink-0">
-                    {optionIndex + 1}.
-                  </span>
+            {visibleOptions.map((option, optionIndex) => (
+              <div
+                key={`${field.id}-option-${optionIndex}`}
+                className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full"
+              >
+                <span className="w-4 text-right text-[11px] text-muted dark:text-[#8a93a6] shrink-0">
+                  {optionIndex + 1}.
+                </span>
 
-                  <input
-                    value={option}
-                    onChange={(event) => handleOptionChange(optionIndex, event.target.value)}
-                    placeholder={`Option ${optionIndex + 1}`}
-                    className={`flex-1 min-w-0 ${INPUT_CLASS}`}
-                  />
+                <input
+                  value={option}
+                  onChange={(event) =>
+                    handleOptionChange(optionIndex, event.target.value)
+                  }
+                  placeholder={`Option ${optionIndex + 1}`}
+                  className={`flex-1 min-w-[120px] ${FIELD_INPUT_CLASS}`}
+                />
 
-                  {conditionalOn && (
+                {routingOn && (
+                  <div className="relative w-full sm:w-[240px] shrink-0">
                     <select
                       value={routeForOption(option)}
-                      onChange={(event) => setDestination(option, event.target.value)}
-                      aria-label={`Destination for ${option || "option"}`}
-                      className="w-[46%] max-w-[260px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2.5 text-[11px] text-foreground focus:outline-none focus:border-primary"
+                      onChange={(event) =>
+                        updateRoute(option, event.target.value)
+                      }
+                      disabled={!String(option || "").trim()}
+                      aria-label={`Destination for ${option || `option ${optionIndex + 1}`}`}
+                      className={FIELD_SELECT_CLASS}
                     >
                       <option value="">Continue to next section</option>
 
-                      {sections.map((target, targetIndex) =>
-                        targetIndex > sectionIndex ? (
-                          <option key={target.id} value={target.id}>
-                            Go to section {targetIndex + 1} ({target.title || target.id})
-                          </option>
-                        ) : null
-                      )}
+                      {laterSections.map(({ section: target, idx }) => (
+                        <option key={target.id} value={target.id}>
+                          Go to section {idx + 1} ({target.title || `Section ${idx + 1}`})
+                        </option>
+                      ))}
 
                       <option value={SUBMIT_DESTINATION}>Submit form</option>
                     </select>
-                  )}
+                    <ChevronDown
+                      size={12}
+                      className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted dark:text-[#8a93a6]"
+                    />
+                  </div>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={() => removeOption(optionIndex)}
-                    aria-label="Remove option"
-                    className="text-gray-500 hover:text-red-500 shrink-0"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => removeOption(optionIndex)}
+                  aria-label="Remove option"
+                  className="w-[18px] shrink-0 flex items-center justify-center text-muted dark:text-[#6b7489] hover:text-red-500 transition-colors"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={addOption}
+              className="inline-flex items-center gap-1.5 pl-6 py-1 text-[11px] font-medium text-[#0096ff] hover:text-[#33b5ff] transition-colors w-fit"
+            >
+              <Plus size={12} /> Add option
+            </button>
+
+            {routingOn && laterSections.length === 0 && (
+              <p className="pl-6 text-[10px] text-muted dark:text-[#8a93a6]">
+                Add another section above to route answers to a specific section, or choose Submit form.
+              </p>
+            )}
           </div>
-
-          <button
-            type="button"
-            onClick={addOption}
-            className="mt-2 inline-flex items-center gap-1 pl-6 text-[11px] font-medium text-primary hover:text-blue-400"
-          >
-            <Plus size={12} /> Add option
-          </button>
         </div>
       )}
 
-      {error && <p className="px-5 pb-2 pl-10 text-[11px] text-red-500">{error}</p>}
+      {error && (
+        <p className="px-3 pb-2.5 pl-[34px] text-[11px] text-red-500">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -431,19 +537,29 @@ function FieldRow({
 /*                                Add Field Row                               */
 /* -------------------------------------------------------------------------- */
 
-function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
+function AddFieldRow({
+  sectionIndex,
+  addField,
+  onFieldAdded,
+  buttonLabel = "Add question",
+}) {
   const [label, setLabel] = useState("");
   const [type, setType] = useState("TextInput");
   const [editing, setEditing] = useState(false);
 
   const handleAdd = () => {
     if (!label.trim()) return;
-    addField(sectionIndex, {
+    const newId = addField(sectionIndex, {
       label: label.trim(),
       type,
       required: false,
-      ...(isChoiceType(type) ? { options: ["Option 1"], routes: [] } : {}),
+      ...(isChoiceType(type)
+        ? { options: ["Option 1"], routes: [], conditionalLogicEnabled: false }
+        : {}),
     });
+    if (isChoiceType(type) && onFieldAdded) {
+      onFieldAdded(newId);
+    }
     setLabel("");
     setType("TextInput");
     setEditing(false);
@@ -453,6 +569,8 @@ function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
     if (event.key === "Enter") {
       event.preventDefault();
       handleAdd();
+    } else if (event.key === "Escape") {
+      setEditing(false);
     }
   };
 
@@ -461,7 +579,7 @@ function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
       <button
         type="button"
         onClick={() => setEditing(true)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-primary hover:text-blue-400"
+        className="inline-flex items-center gap-1.5 px-1.5 py-1.5 text-[11px] font-medium text-[#0096ff] hover:text-[#33b5ff] transition-colors"
       >
         <Plus size={12} /> {buttonLabel}
       </button>
@@ -469,7 +587,7 @@ function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 w-full">
       <input
         type="text"
         autoFocus
@@ -477,30 +595,40 @@ function AddFieldRow({ sectionIndex, addField, buttonLabel = "Add question" }) {
         onChange={(event) => setLabel(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder="New question label"
-        className="flex-1 min-w-[120px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-3 text-[11px] text-foreground focus:outline-none focus:border-primary"
+        className={`flex-1 min-w-[140px] ${FIELD_INPUT_CLASS}`}
       />
-      <select
-        value={type}
-        onChange={(event) => setType(event.target.value)}
-        aria-label="New question type"
-        className="w-[96px] h-8 rounded-md border border-gray-200 dark:border-[#273449] bg-white dark:bg-[#111827] px-2 text-[10px] text-foreground"
-      >
-        {FIELD_TYPE_OPTIONS.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      <div className="relative w-[116px] shrink-0">
+        <select
+          value={type}
+          onChange={(event) => setType(event.target.value)}
+          aria-label="New question type"
+          className={FIELD_SELECT_CLASS}
+        >
+          {FIELD_TYPE_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          size={12}
+          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted dark:text-[#8a93a6]"
+        />
+      </div>
       <button
         type="button"
         onClick={handleAdd}
         disabled={!label.trim()}
         aria-label={buttonLabel}
-        className="inline-flex items-center justify-center gap-1 px-2.5 h-8 rounded-md bg-primary text-white text-[11px] font-semibold disabled:opacity-40"
+        className="inline-flex items-center justify-center gap-1 px-3 h-[30px] rounded-[5px] bg-[#0096ff] hover:bg-[#0084e0] text-white text-[11px] font-medium transition-colors disabled:opacity-40"
       >
-        <Check size={13} /> Add
+        <Check size={12} /> Add
       </button>
-      <button type="button" onClick={() => setEditing(false)} className="text-[11px] text-muted">
+      <button
+        type="button"
+        onClick={() => setEditing(false)}
+        className="px-2 h-[30px] text-[11px] text-muted dark:text-[#8a93a6] hover:text-foreground transition-colors"
+      >
         Cancel
       </button>
     </div>
@@ -521,6 +649,8 @@ export default function CreateForm() {
     fieldsList,
     updateSectionAt,
     removeSectionAt,
+    duplicateSectionAt,
+    moveSection,
     addSection,
     addField,
     updateFieldAt,
@@ -533,6 +663,22 @@ export default function CreateForm() {
 
   const [dragIndex, setDragIndex] = useState(null);
   const [menuSectionId, setMenuSectionId] = useState(null);
+  const [expandedFieldIds, setExpandedFieldIds] = useState(() => new Set());
+
+  const handleToggleExpandField = (fieldId, forceValue) => {
+    if (!fieldId) return;
+    setExpandedFieldIds((prev) => {
+      const next = new Set(prev);
+      const shouldExpand =
+        typeof forceValue === "boolean" ? forceValue : !next.has(fieldId);
+      if (shouldExpand) {
+        next.add(fieldId);
+      } else {
+        next.delete(fieldId);
+      }
+      return next;
+    });
+  };
 
   const emailBodyRef = useRef(null);
 
@@ -846,70 +992,129 @@ export default function CreateForm() {
       {/*                             Form Fields                             */}
       {/* ------------------------------------------------------------------ */}
 
-      <div className="space-y-5">
+      <div className="space-y-4">
         {/* Summary + Add section (sits above the first section) */}
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-muted">
-            {fieldsList.length} {fieldsList.length === 1 ? "question" : "questions"}
+        <div className="flex items-center justify-between gap-2.5">
+          <p className="text-[11px] text-muted dark:text-[#8a93a6] leading-4">
+            {fieldsList.length}{" "}
+            {fieldsList.length === 1 ? "question" : "questions"}
             {" · "}
-            {sections.length} {sections.length === 1 ? "section" : "sections"}
+            {sections.length}{" "}
+            {sections.length === 1 ? "section" : "sections"}
           </p>
 
           <button
             type="button"
             onClick={addSection}
-            className="px-4 py-2 text-sm font-medium text-foreground bg-white dark:bg-[#1a1f2e] border border-gray-200 dark:border-[#222936] rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+            className="inline-flex items-center justify-center h-[33px] px-4 rounded-[6px] text-xs font-medium text-foreground dark:text-[#e8eaf0] bg-white dark:bg-[#202634] border border-gray-200 dark:border-transparent hover:bg-gray-50 dark:hover:bg-[#293142] transition-colors shrink-0"
           >
             Add section
           </button>
         </div>
 
         {sections.map((section, sectionIndex) => {
-            const isGenerated = Boolean(section.generatedByFieldId);
-            const canDelete = sectionIndex !== 0 && !isGenerated;
-            const questionCount = section.fields?.length || 0;
+          const canDelete = sectionIndex !== 0;
+          const canMoveUp = sectionIndex > 1;
+          const canMoveDown =
+            sectionIndex > 0 && sectionIndex < sections.length - 1;
+          const questionCount = section.fields?.length || 0;
+          const laterSections = sections
+            .map((target, idx) => ({ target, idx }))
+            .filter(({ idx }) => idx > sectionIndex);
 
-            return (
-              <SectionCard key={section.id}>
-                {/* Section header */}
+          const activeRoutingField = (section.fields || []).find(
+            (f) => isChoiceType(f.type) && Boolean(f.conditionalLogicEnabled)
+          );
+
+          return (
+            <div
+              key={section.id}
+              className="bg-white dark:bg-[#191f2d] rounded-[10px] border border-gray-200 dark:border-[#222938] shadow-sm p-5 flex flex-col gap-3"
+            >
+              {/* Section header */}
+              <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-semibold text-primary tracking-wide">
+                  <span className="text-[10px] font-semibold text-[#0096ff] tracking-wide uppercase leading-[13px]">
                     SECTION {sectionIndex + 1} OF {sections.length}
                   </span>
 
-                  <div className="relative flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="relative flex items-center gap-2 text-[11px] text-muted dark:text-[#8a93a6]">
                     <span>
-                      {questionCount} {questionCount === 1 ? "question" : "questions"}
+                      {questionCount}{" "}
+                      {questionCount === 1 ? "question" : "questions"}
                     </span>
 
-                    {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMenuSectionId(
+                          menuSectionId === section.id ? null : section.id
+                        )
+                      }
+                      aria-label="Section options"
+                      aria-haspopup="menu"
+                      aria-expanded={menuSectionId === section.id}
+                      className="p-0.5 rounded text-muted dark:text-[#8a93a6] hover:text-foreground dark:hover:text-[#e8eaf0] transition-colors"
+                    >
+                      <MoreVertical size={15} />
+                    </button>
+
+                    {menuSectionId === section.id && (
                       <>
                         <button
                           type="button"
-                          onClick={() =>
-                            setMenuSectionId(menuSectionId === section.id ? null : section.id)
-                          }
-                          aria-label="Section options"
-                          aria-haspopup="menu"
-                          aria-expanded={menuSectionId === section.id}
-                          className="p-0.5 rounded hover:text-foreground"
-                        >
-                          <MoreVertical size={14} />
-                        </button>
+                          aria-label="Close menu"
+                          onClick={() => setMenuSectionId(null)}
+                          className="fixed inset-0 z-20 cursor-default"
+                        />
 
-                        {menuSectionId === section.id && (
-                          <>
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[175px] rounded-[7px] border border-gray-200 dark:border-[#222938] bg-white dark:bg-[#191f2d] p-1.5 shadow-xl"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMenuSectionId(null);
+                              duplicateSectionAt(sectionIndex);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                          >
+                            <Copy size={12} /> Duplicate section
+                          </button>
+
+                          {canMoveUp && (
                             <button
                               type="button"
-                              aria-label="Close menu"
-                              onClick={() => setMenuSectionId(null)}
-                              className="fixed inset-0 z-10 cursor-default"
-                            />
-
-                            <div
-                              role="menu"
-                              className="absolute right-0 top-full mt-1 z-20 min-w-[140px] rounded-lg border border-gray-200 dark:border-[#222936] bg-white dark:bg-[#111827] py-1 shadow-lg"
+                              role="menuitem"
+                              onClick={() => {
+                                setMenuSectionId(null);
+                                moveSection(sectionIndex, sectionIndex - 1);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
                             >
+                              <ArrowUp size={12} /> Move section up
+                            </button>
+                          )}
+
+                          {canMoveDown && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMenuSectionId(null);
+                                moveSection(sectionIndex, sectionIndex + 1);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-foreground dark:text-[#e8eaf0] hover:bg-gray-100 dark:hover:bg-[#202634] transition-colors"
+                            >
+                              <ArrowDown size={12} /> Move section down
+                            </button>
+                          )}
+
+                          {canDelete && (
+                            <>
+                              <div className="my-1 border-t border-gray-200 dark:border-[#222938]" />
                               <button
                                 type="button"
                                 role="menuitem"
@@ -917,91 +1122,141 @@ export default function CreateForm() {
                                   setMenuSectionId(null);
                                   removeSectionAt(sectionIndex);
                                 }}
-                                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                className="flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[11px] text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
                               >
-                                <Trash2 size={13} /> Delete section
+                                <Trash2 size={12} /> Delete section
                               </button>
-                            </div>
-                          </>
-                        )}
+                            </>
+                          )}
+                        </div>
                       </>
                     )}
                   </div>
                 </div>
 
-                {/* Section title + description */}
-                {isGenerated ? (
-                  <h3 className="mt-1 text-sm font-bold text-foreground">
-                    {section.title}
-                  </h3>
-                ) : (
-                  <>
-                    <input
-                      value={section.title || ""}
-                      onChange={(event) =>
-                        updateSectionAt(sectionIndex, { title: event.target.value })
-                      }
-                      placeholder="Section title"
-                      aria-label="Section title"
-                      className="mt-1 w-full bg-transparent text-sm font-bold text-foreground placeholder:text-muted/60 border-b border-transparent hover:border-gray-200 dark:hover:border-[#222936] focus:border-primary focus:outline-none py-0.5"
-                    />
+                {/* Section title */}
+                <input
+                  value={section.title || ""}
+                  onChange={(event) =>
+                    updateSectionAt(sectionIndex, { title: event.target.value })
+                  }
+                  placeholder="Section title"
+                  aria-label="Section title"
+                  className="w-full bg-transparent text-[15px] font-bold leading-5 text-foreground dark:text-[#e8eaf0] placeholder:text-muted/60 border-b border-transparent hover:border-gray-200 dark:hover:border-[#2c3549] focus:border-[#0096ff] focus:outline-none py-0.5 transition-colors"
+                />
+              </div>
 
-                
-                  </>
-                )}
+              {errors?.sectionErrors?.[sectionIndex] && (
+                <p className="text-xs text-red-500">
+                  {errors.sectionErrors[sectionIndex]}
+                </p>
+              )}
 
-                {errors?.sectionErrors?.[sectionIndex] && (
-                  <p className="mt-2 text-xs text-red-500">
-                    {errors.sectionErrors[sectionIndex]}
-                  </p>
-                )}
+              {/* Questions table */}
+              <div className="rounded-[6px] border border-gray-200 dark:border-[#222938] bg-white/60 dark:bg-[#191f2d]">
+                <div className="hidden sm:flex items-center gap-2 px-3 py-2.5 bg-gray-50 dark:bg-[#202634] border-b border-gray-200 dark:border-[#222938] rounded-t-[5px]">
+                  <div className="w-[13px] shrink-0" />
 
-                {/* Questions table */}
-                <div className="mt-3 rounded-lg border border-gray-200 dark:border-[#222936] bg-white/60 dark:bg-[#0d1421]/60 overflow-hidden">
-                  <div className="hidden sm:flex items-center gap-2 px-3 py-2 bg-gray-50/70 dark:bg-white/[0.02] border-b border-gray-200 dark:border-[#222936]">
-                    <div className="w-[13px]" />
-
-                    <div className="flex-1 text-[10px] font-semibold text-muted uppercase">
-                      Field Label
-                    </div>
-
-                    <div className="w-[96px] text-[10px] font-semibold text-muted uppercase">
-                      Type
-                    </div>
-
-                    <div className="w-[46px] text-center text-[10px] font-semibold text-muted uppercase">
-                      Required
-                    </div>
-
-                    <div className="w-[52px]" />
+                  <div className="flex-1 text-[9px] font-medium text-muted dark:text-[#8a93a6] uppercase tracking-wider">
+                    Field Label
                   </div>
 
-                  {section.fields.map((field, fieldIndex) => (
-                    <FieldRow
-                      key={field.id || `${section.id}-${fieldIndex}`}
-                      field={field}
-                      sectionIndex={sectionIndex}
-                      index={fieldIndex}
-                      sections={sections}
-                      updateFieldAt={updateFieldAt}
-                      removeFieldAt={removeFieldAt}
-                      dragIndex={dragIndex}
-                      setDragIndex={setDragIndex}
-                      moveField={moveField}
-                      error={errors?.fieldErrors?.[sectionIndex]?.[fieldIndex]}
-                    />
-                  ))}
+                  <div className="w-[116px] shrink-0 text-[9px] font-medium text-muted dark:text-[#8a93a6] uppercase tracking-wider">
+                    Type
+                  </div>
+
+                  <div className="w-[48px] shrink-0 text-center text-[9px] font-medium text-muted dark:text-[#8a93a6] uppercase tracking-wider">
+                    Required
+                  </div>
+
+                  <div className="w-[18px] shrink-0" />
                 </div>
 
-                <div className="mt-2">
-                  <AddFieldRow sectionIndex={sectionIndex} addField={addField} />
-                </div>
-              </SectionCard>
-            );
-          })}
+                {section.fields.length === 0 ? (
+                  <p className="px-3 py-4 text-center text-[11px] text-muted dark:text-[#8a93a6]">
+                    No questions in this section yet. Click{" "}
+                    <span className="text-[#0096ff] font-medium">
+                      + Add question
+                    </span>{" "}
+                    below.
+                  </p>
+                ) : (
+                  section.fields.map((field, fieldIndex) => {
+                    const otherRouting =
+                      activeRoutingField && activeRoutingField.id !== field.id
+                        ? activeRoutingField.label || "another question"
+                        : null;
 
-        <p className="text-xs text-muted">
-          <Lock size={11} className="inline mr-1 -mt-0.5" />
+                    return (
+                      <FieldRow
+                        key={field.id || `${section.id}-${fieldIndex}`}
+                        field={field}
+                        sectionIndex={sectionIndex}
+                        index={fieldIndex}
+                        sections={sections}
+                        isExpanded={expandedFieldIds.has(field.id)}
+                        onToggleExpand={handleToggleExpandField}
+                        otherRoutingFieldLabel={otherRouting}
+                        updateFieldAt={updateFieldAt}
+                        removeFieldAt={removeFieldAt}
+                        dragIndex={dragIndex}
+                        setDragIndex={setDragIndex}
+                        moveField={moveField}
+                        error={errors?.fieldErrors?.[sectionIndex]?.[fieldIndex]}
+                      />
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Section footer: + Add question & After-section destination */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <AddFieldRow
+                  sectionIndex={sectionIndex}
+                  addField={addField}
+                  onFieldAdded={(newId) => handleToggleExpandField(newId, true)}
+                />
+
+                {sections.length > 1 && sectionIndex < sections.length - 1 && (
+                  <div className="flex items-center gap-2 ml-auto">
+                    <span className="text-[10px] text-muted dark:text-[#8a93a6] whitespace-nowrap">
+                      After section {sectionIndex + 1}
+                    </span>
+
+                    <div className="relative w-[200px]">
+                      <select
+                        value={section.nextSection || ""}
+                        onChange={(event) =>
+                          updateSectionAt(sectionIndex, {
+                            nextSection: event.target.value,
+                          })
+                        }
+                        aria-label={`After section ${sectionIndex + 1} destination`}
+                        className={FIELD_SELECT_CLASS}
+                      >
+                        <option value="">Continue to next section</option>
+
+                        {laterSections.map(({ target, idx }) => (
+                          <option key={target.id} value={target.id}>
+                            Go to section {idx + 1} ({target.title || `Section ${idx + 1}`})
+                          </option>
+                        ))}
+
+                        <option value={SUBMIT_DESTINATION}>Submit form</option>
+                      </select>
+                      <ChevronDown
+                        size={12}
+                        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted dark:text-[#8a93a6]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        <p className="text-[11px] text-muted dark:text-[#8a93a6] leading-[15px]">
           Full Name and Email are always collected, required, and cannot be removed or renamed.
         </p>
       </div>
