@@ -47,16 +47,24 @@ server/
 ├── config/
 │   ├── db.js                 # MongoDB connection (Mongoose)
 │   └── cloudinary.js         # Cloudinary SDK configuration
-├── controllers/              # Business logic per domain
-│   ├── userController.js     # Auth, registration, profiles, member management, exports
-│   ├── activityController.js # Activities CRUD + featured activities
-│   ├── formController.js     # Dynamic form builder CRUD
-│   ├── submissionController.js # Form submissions, QR scan, Excel export
-│   ├── committeeRequestController.js # Committee join workflow
-│   ├── crewController.js     # Crew directory CRUD
-│   ├── seasonController.js   # Seasons (Counselor + Excom + Board) and which one is published
-│   ├── emailController.js    # Bulk email campaigns + logs
-│   └── statsController.js    # Dashboard analytics aggregation
+├── modules/                  # Domain modules: each owns its controller and routes
+│   ├── auth/                 # Authentication: register, login, OTP, password flows
+│   ├── user/                 # User profile and member event history
+│   ├── member/               # Internal users and member management
+│   ├── member-export/        # User/member Excel exports
+│   ├── activity/             # Activities CRUD
+│   ├── featured-activity/    # Featured activities management and listing
+│   ├── form/                 # Dynamic form builder CRUD
+│   ├── submission/           # Form submission creation and retrieval
+│   ├── ticket/               # QR ticket scanning and attendance updates
+│   ├── submission-export/    # Form submission Excel export
+│   ├── committee-request/    # Committee join workflow
+│   ├── crew/                 # Crew directory CRUD
+│   ├── season/               # Seasons (Counselor + Excom + Board) and published season
+│   ├── email/                # Bulk email campaigns + logs
+│   ├── settings/             # Site settings (registration / committee applications)
+│   ├── backup/               # Database backup / restore (mounted at /api/admin)
+│   └── stats/                # Dashboard analytics aggregation
 ├── models/                   # Mongoose schemas
 │   ├── UserModel.js          # Users (roles, OTP, reset tokens)
 │   ├── ActivityModel.js      # Events/activities
@@ -67,7 +75,6 @@ server/
 │   ├── crewModel.js          # Team members shown on site (season + section + links)
 │   ├── seasonModel.js        # Seasons, and which one is published on the home page
 │   └── EmailLog.js           # Bulk email delivery log
-├── routes/                   # Express routers per domain
 ├── middleware/
 │   ├── authMiddleware.js     # protect (JWT cookie) + authorize (RBAC)
 │   ├── uploadMiddleware.js   # Multer memory-storage config
@@ -81,6 +88,12 @@ server/
 └── view/
     └── emails_Templates/     # HTML email templates
 ```
+
+All authentication, profile, member-management and member-export routers are
+mounted under the existing `/api/users` base path to preserve the frontend API
+contract. Activity-specific routes are mounted before the generic activity
+`/:id` route, and ticket/export routes are mounted before the generic
+submission `/:userid/:formid` route to prevent route shadowing.
 
 ## 1.4 Environment Variables
 
