@@ -1199,7 +1199,7 @@ export default function CreateForm() {
                   onFieldAdded={(newId) => handleToggleExpandField(newId, true)}
                 />
 
-                {sections.length > 1 && sectionIndex < sections.length - 1 && (
+                {sections.length > 1 && (
                   <div className="flex items-center gap-2 ml-auto">
                     <span className="text-[10px] text-muted dark:text-[#8a93a6] whitespace-nowrap">
                       After section {sectionIndex + 1}
@@ -1207,7 +1207,11 @@ export default function CreateForm() {
 
                     <div className="relative w-[200px]">
                       <select
-                        value={section.nextSection || ""}
+                        value={
+                          laterSections.length > 0
+                            ? section.nextSection || ""
+                            : SUBMIT_DESTINATION
+                        }
                         onChange={(event) =>
                           updateSectionAt(sectionIndex, {
                             nextSection: event.target.value,
@@ -1216,7 +1220,9 @@ export default function CreateForm() {
                         aria-label={`After section ${sectionIndex + 1} destination`}
                         className={FIELD_SELECT_CLASS}
                       >
-                        <option value="">Continue to next section</option>
+                        {laterSections.length > 0 && (
+                          <option value="">Continue to next section</option>
+                        )}
 
                         {laterSections.map(({ target, idx }) => (
                           <option key={target.id} value={target.id}>
